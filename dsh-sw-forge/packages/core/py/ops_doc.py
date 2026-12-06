@@ -129,6 +129,19 @@ def open(args):
             "OPEN_FAILED：SW 打不开 %s（错误码 %s，警告码 %s）"
             % (path, getattr(errs, "value", "?"), getattr(warns, "value", "?"))
         )
+
+    # OpenDoc6 对已打开的文档只返回、不激活——活动文档留在原地，
+    # 后续 build/export 会静默打到别的文档上（调用方"open 就是切过去"的直觉）。
+    # 显式激活一次，把这类"导出到隔壁文档"的坑堵死。
+    activated = False
+    try:
+        cur = sw_com._value(sw, "ActiveDoc")
+        if cur is not None and not sw_com.same_document(cur, doc):
+            sw_com._value(sw, "ActivateDoc3", doc, 0)
+            activated = True
+    except Exception:  # noqa: BLE001
+        pass
+
     return {
         "ok": True,
         "path": path,
@@ -136,6 +149,7 @@ def open(args):
         "type": sw_com.DOC_TYPE_NAMES.get(doc_type, "未知"),
         "readOnly": readonly,
         "lightweight": lightweight,
+        "activated": activated,
     }
 
 

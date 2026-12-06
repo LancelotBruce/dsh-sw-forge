@@ -1,5 +1,28 @@
 # 版本记录
 
+## [0.2.0] - 2026-12-06
+
+全量验收（真机 SW2024）六个曲面工具全部跑通，验收中修了三处。
+
+### 修复
+
+- `sw_com.py`：回转轴必须是中心线——普通 line 做轴时 `InsertRevolvedRefSurface`
+  返回特征但挂不进特征树、`GetBodies2` 恒 None。画轴改用 `CreateCenterLine`
+- `ops_surface.py` 的 `_sheet_bodies`：`GetBodies2` 在本机动态分发下拿不到体
+  集合（返回 None），退到特征树枚举（`FirstFeature` + `GetTypeName2` 含
+  "Surface"），`surf_stitch` / `surf_thicken` 才有体可选
+- `sw_com.py`：矩形草图改四条 `CreateLine`（与 core 包同源修复）
+
+### 验证
+
+- L3 五级验收：revolve → fill → stitch → thicken → revolve → loft（圆轮廓）→
+  sweep（circularProfile）→ fill 全部通过；stitch 后 thicken 成功、无零厚度错误
+
+### 已知限制
+
+- 放样轮廓用圆最稳：垂直面上投影后的矩形（proper 模型坐标）loft 失败，
+  退化矩形反而成功——投影坐标与 loft 选择语义的交互未完全摸清，圆轮廓绕开
+
 ## [0.1.1] - 2026-12-06
 
 SW2024 实机联调：六个曲面工具各跑一轮。

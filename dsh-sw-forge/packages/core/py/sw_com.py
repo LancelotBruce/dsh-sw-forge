@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -364,6 +365,19 @@ def open_documents(sw) -> list:
     if isinstance(raw, (list, tuple)):
         return [d for d in raw if d is not None]
     return [raw]
+
+
+def same_document(a, b) -> bool:
+    """两个 COM 文档引用是否指向同一文档。
+
+    wrapper 身份不可靠：OpenDoc6 对已打开的文件可能返回新 wrapper 包同一个
+    IUnknown，`a is b` 会误判成两个文档。标题 + 路径比对最稳——open 只开
+    磁盘文件，路径必非空，重复路径即同一文档。
+    """
+    try:
+        return doc_title(a) == doc_title(b) and doc_path(a) == doc_path(b)
+    except Exception:  # noqa: BLE001
+        return a == b
 
 
 def doc_title(doc) -> str:
@@ -921,6 +935,14 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             if not isinstance(step, dict):
                 raise SwError(f"BAD_REQUEST：第 {index} 步不是对象")
             op = str(step.get("op", "")).strip().lower()
+            # 卡死诊断：真挂住时从 stderr 最后一格就知道是哪一步、哪个草图。
+            # stderr 不进 stdout 协议，加它没有风险。
+            if op == "sketch":
+                step_desc = "on=%s" % str(step.get("on", "front"))
+            else:
+                step_desc = "sketch=%s" % str(step.get("sketch", "") or "")
+            print("sw_forge build step %d: %s %s" % (index, op, step_desc),
+                  file=sys.stderr, flush=True)
             if op == "sketch":
                 created.append(sketch(doc, on=str(step.get("on", "front")),
                                       entities=step.get("entities") or []))

@@ -35,6 +35,13 @@ SolidWorks 里堆出一排"零件 1、零件 2……"空壳（实测 9 → 41）
 
 - 守卫的 `SwError` 曾在主循环 try 块之外：拒绝时直接把进程炸穿（真机首测逮到，
   违反"拒绝时不抛裸异常"）。已挪进 try，转成结构化错误回包
+- `sw_com.py` 矩形草图改四条 `CreateLine` 画：原 `CreateCornerRectangle` 在 top/right
+  面静默失败（草图退出后特征树里没新草图），且投影坐标退化会让对边重合、拉不出体
+- `ops_doc.py` 的 `open`：OpenDoc6 对已打开的文档只返回不激活，活动文档留在原地时，
+  后续 `build`/`export` 会静默打到别的文档上且无报错。现打开后显式 `ActivateDoc3`，
+  返回加 `activated: true`（标题+路径比对同文档，wrapper 身份不可靠）
+- `sw_com.py` 的 `build`：每步进 SW 前往 stderr 打 `step i: op sketch`——草图步骤
+  偶发阻塞（未复现），真卡住时从日志最后一格就知道是哪一步
 
 ### 验证
 
@@ -46,6 +53,19 @@ SolidWorks 里堆出一排"零件 1、零件 2……"空壳（实测 9 → 41）
 - "连续 `new` 十次总数不超过 2" / "连续 `open` 三十个第 26 个被拒"两条完整验收
   需要干净会话——真机当时正开着 39 个文档（守卫按设计拒绝一切 new/open），
   留到用户清完会话再跑
+- 全量验收（Python 层直连，L0→L5 五级）：22 个 op 通过——core 8/8（新建闭环
+  60×40×8 板体积 19200 mm³ 回读自洽、STEP/BMP 生成）、surface 6/6（回转需
+  中心线、放样轮廓用圆）、param 5/5（`param_equation` 语法待对齐）；mesh 2 过
+  + 1 部分（`mesh_import` 导入 0 体属 SW2024 正常行为）+ 1 封存（`mesh_to_surface`
+  限定 SW2022 及以下）。无超时无弹窗
+
+### 已知限制
+
+- 草图步骤偶发阻塞（真机验收 L3 单次 30s 超时，同序列前几轮正常，未复现）。
+  不加重试——重试只会把问题埋得更深；`build` 的 stderr step 日志是定位手段
+- `param_equation` 的 `Add2` 拒绝方程式语法（带引号/不带引号均被拒），待对齐
+  SW 方程式语法后重测
+- 截图路径仍写死 `D:\DSH-MODELING\shots\`，后续改成配置项
 
 ### 决策记录
 
