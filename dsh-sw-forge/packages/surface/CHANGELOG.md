@@ -1,5 +1,16 @@
 # 版本记录
 
+## [0.1.1] - 2026-12-06
+
+SW2024 实机联调：六个曲面工具各跑一轮。
+
+### 修复
+
+- `ops_surface.py`：`Feature.Select2` 补显式文档参数，跨文档时选择集为空
+- `ops_surface.py`：改 body 前先经 feature 选取，直接选 body 在部分版本失效
+- `ops_surface.py`：放样轮廓点 `mark` 修正为 1，原标记错位导致放样方向反
+- `ops_surface.py`：`Callout` 构造参数按 `VARIANT` 传递
+
 ## [0.1.0] - 2026-12-06
 
 第一个版本。曲面从"零"到"能造六种"，工具数压在 6 个。

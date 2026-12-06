@@ -16,7 +16,7 @@ dsh-sw-forge-param      参数与配置     5 个工具
 
 0.1.0 做的是**基础闭环**：从新建一个零件，到画出几何、核对尺寸、落盘、导出、截图。
 
-![status](https://img.shields.io/badge/version-0.1.0-blue) ![status](https://img.shields.io/badge/实机验证-待/SW未启动-lightgrey)
+![status](https://img.shields.io/badge/version-0.1.1-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
 
 ---
 
