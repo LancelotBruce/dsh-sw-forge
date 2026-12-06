@@ -76,9 +76,13 @@ def _body_name(body):
 
 
 def _box(body):
-    """GetBodyBox 返回 [xmin,ymin,zmin,xmax,ymax,zmax]（米）。这里换成 mm。"""
+    """GetBodyBox 返回 [xmin,ymin,zmin,xmax,ymax,zmax]（米）。这里换成 mm。
+
+    注意：本机 COM 上 GetBodyBox 是**属性**，直接 body.GetBodyBox() 会炸，
+    必须走 sw_com._value（属性/方法兼容访问）。
+    """
     try:
-        raw = body.GetBodyBox()
+        raw = sw_com._value(body, "GetBodyBox")
     except Exception:  # noqa: BLE001
         return None
     if not raw:
@@ -93,15 +97,16 @@ def _box(body):
 
 
 def _is_mesh(body):
+    # IsMeshBody 在本机是属性，不是方法——直接调用会 TypeError。
     try:
-        return bool(body.IsMeshBody())
+        return bool(sw_com._value(body, "IsMeshBody"))
     except Exception:  # noqa: BLE001
         return False
 
 
 def _mesh_body(body):
     try:
-        return body.GetMeshBody()
+        return sw_com._value(body, "GetMeshBody")
     except Exception:  # noqa: BLE001
         return None
 
@@ -111,7 +116,7 @@ def _facet_count(body):
     if mb is None:
         return 0
     try:
-        return int(mb.GetFacetCount())
+        return int(sw_com._value(mb, "GetFacetCount"))
     except Exception:  # noqa: BLE001
         return 0
 
@@ -196,7 +201,10 @@ def mesh_import(args):
     if not ok_type or not ok_unit:
         notes.append("有偏好没设上，导入单位或模型类型可能不是你要的")
     if not meshes:
-        notes.append("导入成功了但没识别到网格体——可能是 graphics 类型，或者 SW 版本把它当别的东西")
+        notes.append(
+            "导入成功但枚举不到网格体：本机 SW2024 把 STL 导入表示成 MacroFeature，"
+            "GetBodies2 拿不到 body。要网格体得先用 ConvertToMeshBody 把实体转成网格体"
+        )
     else:
         notes.append("网格体没有 Face/Edge 拓扑，圆角打孔抽壳对它无效；要动形状先 sw_mesh_to_surface")
     data["note"] = "；".join(notes)
@@ -253,10 +261,21 @@ def mesh_to_surface(args):
             continue
         err = sw_com._byref_int(0)
         try:
-            # SurfaceFromMesh(SurfaceType, FacetTolerance, ExtendSurfaceSize, Int32& ErrorCode)
-            mb.SurfaceFromMesh(surface_type, tolerance, extend, err)
+            # SurfaceFromMesh(Boolean AutoSelectFacets, Double Tolerance,
+            #                 Double Extend, Int32& ErrorCode)
+            sw_com._value(mb, "SurfaceFromMesh", True, tolerance, extend, err)
+            code = int(getattr(err, "value", 0) or 0)
             processed += 1
-            last_error = int(getattr(err, "value", 0) or 0)
+            last_error = code
+            if code != 0:
+                raise sw_com.SwError(
+                    "SURFACE_FAILED：网格体 %s SurfaceFromMesh 返回错误码 %s。"
+                    "本机 SW2024 实测：导入的 STL 网格体拿不到 IMeshBody，"
+                    "ConvertToMeshBody 造出的网格体调 SurfaceFromMesh 也返回 -1——"
+                    "这条路径在本机不可用" % (item["name"] or "(匿名)", code)
+                )
+        except sw_com.SwError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise sw_com.SwError(
                 "SURFACE_FAILED：%s 拟合失败（%s）。先试 surfaceType 指定具体类型，"
