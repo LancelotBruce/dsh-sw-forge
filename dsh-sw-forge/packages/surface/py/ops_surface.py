@@ -38,16 +38,47 @@ from sw_forge_runtime import _sw, _target_doc, _need, log
 # ------------------------------------------------------------ 选择辅助
 
 def _select(ext, name, kind, mark, append):
-    """SelectByID2 的一层薄包装，失败时把尝试过的类型带出来。"""
+    """SelectByID2 的一层薄包装，失败时把尝试过的类型带出来。
+
+    Callout 必须是 VT_EMPTY 的 VARIANT；传 Python None 在本机 pywin32 上会被
+    marshal 成 VT_NULL 导致整个调用抛 -2147352571 类型不匹配，SelectByID2
+    就永远返回 False。这里缓存一个 VARIANT 复用。
+    """
+    if not hasattr(_select, "_empty"):
+        import pythoncom
+        from win32com.client import VARIANT
+        _select._empty = VARIANT(pythoncom.VT_EMPTY, None)
     try:
-        ok = bool(ext.SelectByID2(name, kind, 0.0, 0.0, 0.0, bool(append), int(mark), None, 0))
+        ok = bool(ext.SelectByID2(name, kind, 0.0, 0.0, 0.0, bool(append),
+                                  int(mark), _select._empty, 0))
     except Exception:  # noqa: BLE001
         ok = False
     return ok
 
 
-def _select_first(ext, name, kinds, mark, append=False):
-    """按候选类型依次试，命中即返回。返回 (成功, 用了哪个类型)。"""
+def _select_first(ext, name, kinds, mark, append=False, doc=None):
+    """选中名为 name 的草图/轴/边，返回 (成功, 用了哪个类型)。
+
+    优先用 Feature.Select2：本机 pywin32 下 SelectByID2 一旦有第二个文档打开
+    就抛 -2147352571（参数 8，即 Callout），而 Feature.Select2 稳定可用。
+    doc 必须由调用方显式传入（用 ActiveDocument 兜底会选错文档）。
+    """
+    if doc is None:
+        try:
+            import win32com.client as _wc
+            doc = _wc.GetActiveObject("SldWorks.Application").ActiveDocument
+        except Exception:  # noqa: BLE001
+            doc = None
+    if doc is not None:
+        feat = sw_com.find_feature(doc, name)
+        if feat is not None:
+            try:
+                ok = bool(feat.Select2(bool(append), int(mark)))
+                if ok:
+                    return True, "FEATURE"
+            except Exception:  # noqa: BLE001
+                pass
+    # 回退：仍试 SelectByID2（单文档环境下可用；上面用缓存 VARIANT）
     for kind in kinds:
         if _select(ext, name, kind, mark, append):
             return True, kind
@@ -90,15 +121,22 @@ def _select_bodies(doc, names, mark=1):
     else:
         picked = targets
 
+    # body 是 pywin32 返回 tuple 后的 Python 实例，直接 body.Select2() 会报
+    # "The Python instance can not be converted to a COM object"。
+    # 曲面体没有独立特征树节点，但它的名字就是生成它的特征名，改用
+    # find_feature(doc, name).Select2() —— 与草图选择同一条稳定路径。
+    picked_names = [_body_name(b) for b in picked]
     count = 0
-    first = True
-    for body in picked:
+    for index, name in enumerate(picked_names):
+        feat = sw_com.find_feature(doc, name) if name else None
+        if feat is None:
+            log("选曲面体 %s 失败：特征树里找不到同名特征" % name)
+            continue
         try:
-            if body.Select2(not first, int(mark)):
+            if bool(feat.Select2(index > 0, int(mark))):
                 count += 1
         except Exception as exc:  # noqa: BLE001
-            log("选曲面体 %s 失败: %s" % (_body_name(body), exc))
-        first = False
+            log("选曲面体 %s 失败: %s" % (name, exc))
     if count == 0:
         raise sw_com.SwError("SELECT_FAILED：曲面体一个都没选上")
     return count
@@ -115,7 +153,7 @@ def _report(doc, feat, note=""):
         except Exception:  # noqa: BLE001
             data["feature"] = "?"
     try:
-        doc.EditRebuild3()
+        sw_com._value(doc, "EditRebuild3")
     except Exception:  # noqa: BLE001
         pass
     try:
@@ -154,7 +192,7 @@ def surf_revolve(args):
     ext = doc.Extension
     sw_com._clear_selection(doc)
 
-    ok, used = _select_first(ext, sketch, ["SKETCH"], 4)
+    ok, used = _select_first(ext, sketch, ["SKETCH"], 4, doc=doc)
     if not ok:
         raise sw_com.SwError(
             "SELECT_FAILED：选不中草图 %s。特征树里的确切名字要用 sw_forge_inspect 查，别凭记忆"
@@ -164,7 +202,7 @@ def surf_revolve(args):
     axis = str(args.get("axis") or "").strip()
     axis_kind = ""
     if axis:
-        ok, axis_kind = _select_first(ext, axis, ["AXIS", "EDGE", "SKETCH"], 1, append=True)
+        ok, axis_kind = _select_first(ext, axis, ["AXIS", "EDGE", "SKETCH"], 1, append=True, doc=doc)
         if not ok:
             raise sw_com.SwError(
                 "SELECT_FAILED：选不中回转轴 %s（试过 AXIS / EDGE / SKETCH 三种类型）。"
@@ -201,11 +239,11 @@ def surf_sweep(args):
     sw_com._clear_selection(doc)
 
     if profile:
-        ok, _ = _select_first(ext, profile, ["SKETCH"], 1)
+        ok, _ = _select_first(ext, profile, ["SKETCH"], 1, doc=doc)
         if not ok:
             raise sw_com.SwError("SELECT_FAILED：选不中轮廓草图 %s" % profile)
 
-    ok, _ = _select_first(ext, path, ["SKETCH"], 4, append=bool(profile))
+    ok, _ = _select_first(ext, path, ["SKETCH"], 4, append=bool(profile), doc=doc)
     if not ok:
         raise sw_com.SwError("SELECT_FAILED：选不中路径草图 %s" % path)
 
@@ -234,8 +272,10 @@ def surf_loft(args):
     ext = doc.Extension
     sw_com._clear_selection(doc)
 
+    # 真机验证：InsertProtrusionBlend2 要求所有轮廓都用 mark=1（不是 1,2,3…）。
+    # 用递增 mark 时 SW 静默返回 None、不生成特征。
     for index, name in enumerate(profiles):
-        ok, _ = _select_first(ext, name, ["SKETCH"], index + 1, append=index > 0)
+        ok, _ = _select_first(ext, name, ["SKETCH"], 1, append=index > 0, doc=doc)
         if not ok:
             raise sw_com.SwError(
                 "SELECT_FAILED：选不中第 %d 张轮廓 %s。放样要求每张轮廓都是独立草图"
@@ -244,7 +284,7 @@ def surf_loft(args):
 
     guides = [str(g) for g in (args.get("guides") or []) if str(g).strip()]
     for name in guides:
-        ok, _ = _select_first(ext, name, ["SKETCH", "EDGE"], 4, append=True)
+        ok, _ = _select_first(ext, name, ["SKETCH", "EDGE"], 4, append=True, doc=doc)
         if not ok:
             log("引导线 %s 没选上，继续" % name)
 
@@ -259,7 +299,7 @@ def surf_loft(args):
         False, False, False, 0.0, 0.0, 0,
         False, False, False, 0,
     )
-    detail = "轮廓 %s（mark 1..%d）" % ("、".join(profiles), len(profiles))
+    detail = "轮廓 %s（全部 mark1）" % "、".join(profiles)
     _fail_feature(feat, "放样曲面", detail)
     return _report(doc, feat)
 
@@ -275,7 +315,7 @@ def surf_fill(args):
     if names:
         sw_com._clear_selection(doc)
         for index, name in enumerate(names):
-            ok, _ = _select_first(ext, name, ["EDGE", "SKETCH", "REFERENCE"], 1, append=index > 0)
+            ok, _ = _select_first(ext, name, ["EDGE", "SKETCH", "REFERENCE"], 1, append=index > 0, doc=doc)
             if not ok:
                 log("边界 %s 没选上，继续" % name)
 

@@ -44,13 +44,17 @@ UNDER_CONSTRAINED = 2
 # ------------------------------------------------------------ 辅助
 
 def _features(doc):
-    """按特征树顺序吐 IFeature。FirstFeature / GetNextFeature 是唯一可靠的全量遍历。"""
-    feat = doc.FirstFeature()
+    """按特征树顺序吐 IFeature。FirstFeature / GetNextFeature 是唯一可靠的全量遍历。
+
+    本机 pywin32 把 SW 的很多零参方法暴露成属性（GetCount、EditRebuild3、
+    GetConfigurationNames 等都是），所以统一用 sw_com._value 按类型名判断。
+    """
+    feat = sw_com._value(doc, "FirstFeature")
     guard = 0
     while feat is not None and guard < 2000:
         yield feat
         guard += 1
-        feat = feat.GetNextFeature()
+        feat = sw_com._value(feat, "GetNextFeature")
 
 
 def _feature_name(feat):
@@ -68,14 +72,14 @@ def _collect_dimensions(doc, limit):
             break
         fname = _feature_name(feat)
         try:
-            dd = feat.GetFirstDisplayDimension()
+            dd = sw_com._value(feat, "GetFirstDisplayDimension")
         except Exception:  # noqa: BLE001
             continue
         guard = 0
         while dd is not None and len(out) < limit and guard < 200:
             guard += 1
             try:
-                dim = dd.GetDimension2(0)
+                dim = sw_com._value(dd, "GetDimension2", 0)
             except Exception:  # noqa: BLE001
                 dim = None
             if dim is not None:
@@ -88,7 +92,7 @@ def _collect_dimensions(doc, limit):
                 except Exception as exc:  # noqa: BLE001
                     log("读尺寸失败（%s）: %s" % (fname, exc))
             try:
-                dd = dd.GetNext3()
+                dd = sw_com._value(dd, "GetNext3")
             except Exception:  # noqa: BLE001
                 dd = None
     return out
@@ -97,18 +101,18 @@ def _collect_dimensions(doc, limit):
 def _equations(doc):
     out = []
     try:
-        mgr = doc.GetEquationMgr()
+        mgr = sw_com._value(doc, "GetEquationMgr")
     except Exception as exc:  # noqa: BLE001
         return out, "取方程式管理器失败: %s" % exc
     if mgr is None:
         return out, None
     try:
-        count = int(mgr.GetCount())
+        count = int(sw_com._value(mgr, "GetCount"))
     except Exception as exc:  # noqa: BLE001
         return out, "读方程式条数失败: %s" % exc
     for index in range(count):
         try:
-            out.append({"index": index, "text": str(mgr.Equation(index))})
+            out.append({"index": index, "text": str(sw_com._value(mgr, "Equation", index))})
         except Exception:  # noqa: BLE001
             try:
                 out.append({"index": index, "text": str(mgr.get_Equation(index))})
@@ -120,13 +124,13 @@ def _equations(doc):
 def _configurations(doc):
     names = []
     try:
-        raw = doc.GetConfigurationNames()
+        raw = sw_com._value(doc, "GetConfigurationNames")
         names = [str(n) for n in raw] if raw else []
     except Exception as exc:  # noqa: BLE001
         log("GetConfigurationNames 失败: %s" % exc)
     active = ""
     try:
-        active = str(doc.GetActiveConfiguration().Name or "")
+        active = str(sw_com._value(sw_com._value(doc, "GetActiveConfiguration"), "Name") or "")
     except Exception:  # noqa: BLE001
         pass
     return names, active
@@ -247,7 +251,7 @@ def param_set(args):
         })
 
     try:
-        doc.EditRebuild3()
+        sw_com._value(doc, "EditRebuild3")
     except Exception:  # noqa: BLE001
         pass
 
@@ -278,9 +282,13 @@ def param_config(args):
             raise sw_com.SwError(
                 "BAD_REQUEST：没有配置 %s（现有：%s）" % (name, ", ".join(configs) or "无")
             )
-        ok = bool(doc.ShowConfiguration2(name))
+        ok = bool(sw_com._value(doc, "ShowConfiguration2", name))
         if not ok:
-            raise sw_com.SwError("CONFIG_FAILED：切到 %s 失败" % name)
+            # ShowConfiguration2 返回 False 有两种情况：配置不存在，或它已经是当前配置
+            # （本机 pywin32 上后者也会返回 False）。回读活动配置区分这两种。
+            active = sw_com._value(sw_com._value(doc, "GetActiveConfiguration"), "Name")
+            if str(active or "") != name:
+                raise sw_com.SwError("CONFIG_FAILED：切到 %s 失败（当前仍是 %s）" % (name, active))
         _, now = _configurations(doc)
         return {"ok": True, "action": "activate", "active": now}
 
@@ -308,7 +316,7 @@ def param_equation(args):
             data["message"] = error
         return data
 
-    mgr = doc.GetEquationMgr()
+    mgr = sw_com._value(doc, "GetEquationMgr")
     if mgr is None:
         raise sw_com.SwError("NO_EQUATION_MGR：这个文档没有方程式管理器")
 
@@ -320,19 +328,19 @@ def param_equation(args):
         code = mgr.Add2(-1, equation, True)
         if int(code) < 0:
             raise sw_com.SwError("EQUATION_FAILED：方程式被拒（返回 %s），检查语法" % code)
-        mgr.EvaluateAll()
+        sw_com._value(mgr, "EvaluateAll")
         return {"ok": True, "action": "add", "message": "已追加方程式: %s" % equation}
 
     if action == "delete":
         index = args.get("index")
         if index is None:
             raise sw_com.SwError("BAD_REQUEST：delete 必须给 index")
-        count = int(mgr.GetCount())
+        count = int(sw_com._value(mgr, "GetCount"))
         index = int(index)
         if index < 0 or index >= count:
             raise sw_com.SwError("BAD_REQUEST：index %s 超出范围（0~%s）" % (index, count - 1))
         mgr.Delete(index)
-        mgr.EvaluateAll()
+        sw_com._value(mgr, "EvaluateAll")
         return {"ok": True, "action": "delete", "message": "已删除第 %s 条方程式" % index}
 
     raise sw_com.SwError("BAD_REQUEST：action 只支持 list / add / delete，收到 %s" % action)
@@ -344,7 +352,7 @@ def param_check(args):
     doc = _target_doc(sw, args)
 
     try:
-        doc.EditRebuild3()
+        sw_com._value(doc, "EditRebuild3")
     except Exception as exc:  # noqa: BLE001
         log("EditRebuild3 失败: %s" % exc)
 
@@ -359,8 +367,8 @@ def param_check(args):
             continue
         name = _feature_name(feat)
         try:
-            sketch = feat.GetSpecificFeature2()
-            status = int(sketch.GetConstrainedStatus())
+            sketch = sw_com._value(feat, "GetSpecificFeature2")
+            status = int(sw_com._value(sketch, "GetConstrainedStatus"))
         except Exception as exc:  # noqa: BLE001
             log("读草图 %s 约束状态失败: %s" % (name, exc))
             continue

@@ -99,6 +99,10 @@ export function makeDocumentTools({ call }) {
             type: 'string',
             description: '另存的目标路径。省略则原地保存。目录不存在会自动建。',
           },
+          overwrite: {
+            type: 'boolean',
+            description: '另存目标已存在时是否覆盖，默认 false（拒绝覆盖，保护原文件）。',
+          },
           doc: DOC,
         },
         additionalProperties: false,

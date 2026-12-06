@@ -79,7 +79,9 @@ def open(args):
     options = 1 | (2 if readonly else 0)
     errs = sw_com._byref_int(0)
     warns = sw_com._byref_int(0)
-    doc = sw.OpenDoc6(path, doc_type, options, errs, warns)
+    # OpenDoc6 的签名是 6 个参数：FileName, Type, Options, Configuration, Errors, Warnings。
+    # 漏掉 Configuration 会让 pywin32 报 "非选择性的参数"(-2147352561)。
+    doc = sw.OpenDoc6(path, doc_type, options, "", errs, warns)
 
     if doc is None:
         raise sw_com.SwError(
@@ -146,6 +148,8 @@ def save(args):
 
     target = _abs_path(path)
     os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+    if os.path.exists(target) and not bool(args.get("overwrite", False)):
+        raise sw_com.SwError("FILE_EXISTS：目标已存在 %s（要覆盖请传 overwrite=true）" % target)
     result = _extension_save_as(doc, target)
     if not result["ok"]:
         raise sw_com.SwError(

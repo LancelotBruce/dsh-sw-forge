@@ -88,7 +88,14 @@ def _extension_save_as(doc, target):
     except Exception as exc:  # noqa: BLE001
         raise sw_com.SwError("COM_ERROR：缺 pywin32（%s）" % exc)
 
-    if os.path.exists(target):
+    # 如果目标就是当前文档自己的文件，不要先 os.remove：SW 占着这个句柄，
+    # 删必然 WinError 32；而且 SaveAs 同名本来就是覆盖语义，让 SW 自己做。
+    try:
+        current = sw_com.doc_path(doc)
+    except Exception:  # noqa: BLE001
+        current = ""
+    same_file = bool(current) and os.path.normcase(os.path.abspath(current)) == os.path.normcase(target)
+    if os.path.exists(target) and not same_file:
         try:
             os.remove(target)
         except OSError as exc:

@@ -609,6 +609,43 @@ def _point(p) -> tuple[float, float, float]:
     return vals[0] * MM, vals[1] * MM, vals[2] * MM
 
 
+def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str, Any]]:
+    """把模型空间 mm 点投影到草图平面的 2D 坐标。
+
+    SW 的草图 API 收的是草图局部坐标，不是模型坐标。基准面草图里：
+      front（z=0）→ 局部 (x, y)；top（y=0）→ 局部 (x, z)；right（x=0）→ 局部 (y, z)。
+    不投影的话，top 面上 [x,0,z] 的两个点 y 都是 0，CreateCornerRectangle
+    会退化成一条线，SW 直接丢弃空草图 —— 表现就是"草图退出后特征树里没看到新草图"。
+    """
+    key = (on or "front").strip().lower()
+    if key in ("top", "上视", "上"):
+        mode = "top"
+    elif key in ("right", "右视", "右"):
+        mode = "right"
+    else:
+        mode = "front"
+
+    def proj(p):
+        vals = [float(v) for v in p] + [0.0] * (3 - len(p))
+        x, y, z = vals[:3]
+        if mode == "top":
+            return [x, z, 0.0]
+        if mode == "right":
+            return [y, z, 0.0]
+        return [x, y, 0.0]
+
+    out = []
+    for raw in entities:
+        item = dict(raw)
+        for field in ("from", "to", "through", "corner", "opposite", "center", "point"):
+            if field in item and isinstance(item[field], (list, tuple)):
+                item[field] = proj(item[field])
+        if "points" in item:
+            item["points"] = [proj(p) for p in item["points"]]
+        out.append(item)
+    return out
+
+
 def _draw_entities(sm, entities: list[dict[str, Any]]) -> dict[str, int]:
     counts: dict[str, int] = {}
     if not entities:
@@ -687,7 +724,7 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
             "SW 里如果有未完成的草图或正在等对话框，也会这样"
         )
     try:
-        counts = _draw_entities(sm, entities or [])
+        counts = _draw_entities(sm, _project_entities(entities or [], plane_name))
     except SwError:
         try:
             _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里

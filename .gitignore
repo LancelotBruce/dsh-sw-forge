@@ -9,6 +9,13 @@ assets/samples/
 # 临时/废弃草稿
 trash/
 
+# Python 编译缓存
+__pycache__/
+*.pyc
+
+# 测试临时文件（探针脚本、harness 结果、日志）
+shots/
+
 # 构建产物与二进制
 *.js.map
 *.zip

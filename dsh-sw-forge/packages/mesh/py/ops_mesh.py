@@ -170,8 +170,13 @@ def mesh_import(args):
     ok_type = _set_pref_int(sw, PREF_STL_MODEL_TYPE, model_type)
     ok_unit = _set_pref_int(sw, PREF_STL_UNITS, unit)
 
+    # LoadFile4 的 ImportData 不能传 Python None：pywin32 会把它 marshal 成
+    # VT_NULL 导致 -2147352571 类型不匹配。必须传 VT_DISPATCH 的空 VARIANT。
+    import pythoncom
+    from win32com.client import VARIANT
+    empty_dispatch = VARIANT(pythoncom.VT_DISPATCH, None)
     errs = sw_com._byref_int(0)
-    doc = sw.LoadFile4(path, "r", None, errs)
+    doc = sw.LoadFile4(path, "r", empty_dispatch, errs)
     if doc is None:
         raise sw_com.SwError(
             "IMPORT_FAILED：SW 打不开这张 STL（错误码 %s）"
@@ -259,7 +264,7 @@ def mesh_to_surface(args):
             )
 
     try:
-        doc.EditRebuild3()
+        sw_com._value(doc, "EditRebuild3")
     except Exception:  # noqa: BLE001
         pass
 
