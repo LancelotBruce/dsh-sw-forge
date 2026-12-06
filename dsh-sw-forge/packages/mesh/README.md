@@ -4,33 +4,39 @@ SolidWorks 网格与逆向，给 DeepSeek Harness 用。系列里的第三包。
 
 四个工具，回答一个问题：**STL 导进 SW 之后，能不能逆向成可加工的 B-Rep？**
 
-| 工具 | 用途 |
-| --- | --- |
-| `sw_mesh_import` | 导入 STL，指定模型类型与单位 |
-| `sw_mesh_info` | 网格体数量、三角面总数、包围盒 |
-| `sw_mesh_to_surface` | 网格拟合曲面（`SurfaceFromMesh`） |
-| `sw_mesh_compare` | 网格包围盒 vs 实体包围盒，逆向验收 |
+| 工具 | 用途 | 状态 |
+| --- | --- | --- |
+| `sw_mesh_import` | 导入 STL，指定模型类型与单位 | 可用（导入体不可枚举是事实） |
+| `sw_mesh_info` | 解 STL 文件：面数、顶点数、包围盒 | 可用（纯 Python 解文件） |
+| `sw_mesh_to_surface` | 网格拟合曲面（`SurfaceFromMesh`） | **封存**（SW2024 不支持） |
+| `sw_mesh_compare` | STL 包围盒 vs 实体包围盒，逆向验收 | 可用（纯 Python 解文件） |
 
 ---
 
-## 结论先摆出来
+## 结论先摆出来（2026-12-06 实机验收后修订）
 
-**能，但不能直接来。**
+**逆向这条路在本机 SW2024 走不通，但量它这条路通了。**
 
-STL 导入后是 **MeshBody**（`swBodyType_e` 里 `swMeshBody = 6`），是 SW 认可的一等 Body 类型，
-不是"认不出来的垃圾"。但**它没有 Face / Edge 拓扑**——`GetFaces()` / `GetEdges()` 返回空。
+实机确认的两条硬事实：
 
-于是：
+1. **SW2024 把 STL 导入表示成 MacroFeature**——`GetBodies2` 拿不到 body（试过
+   graphics/solid 两种导入偏好、`EditRebuild3`、`SelectByID2`、`Select2`，导入文档里
+   枚举不到任何网格体）。凡是"导入后再从 SW 里取网格体"的路径在本机都不可用。
+2. **`SurfaceFromMesh` 在本机 SW2024 所有参数组合返回 -1**（导入体、`ConvertToMeshBody`
+   造出的网格体、球体网格均实测）。这条路径需要 **SW2022 及以下版本**——
+   `sw_mesh_to_surface` 因此封存，不是待修。
 
-- 面/边选择、圆角、打孔、抽壳，对它全部无效
-- 导出 STEP 也不行（STEP 要 B-Rep）
-- 把导入偏好设成 `Solid` 只是打个"实心"的分类标签，**不是**变成 B-Rep
+所以这个包改了活法：**网格本来就是文件格式**。`sw_mesh_info` / `sw_mesh_compare`
+改成**纯 Python 直接解 STL 文件**（二进制 84+50×N 字节，ASCII 逐行 token）——
+包围盒、三角面数、顶点数全都能算出来。SW 那边只负责给目标实体的包围盒，
+两边一比就完事。好处是把依赖从"SW 版本行为"换成"文件格式"：
+2023、2024、以后任何版本都不会变。
 
-唯一走得通的路线：
+逆向闭环（拟合曲面 → 缝合 → 加厚）在 SW2022 及以下还能走：
 
 ```
 sw_mesh_import → sw_mesh_info（量基准）
-              → sw_mesh_to_surface（拟合曲面）
+              → sw_mesh_to_surface（拟合曲面，需 SW2022 及以下）
               → sw_surf_stitch（缝合）
               → sw_surf_thicken（加厚）
               → sw_mesh_compare（验收）
@@ -55,7 +61,8 @@ npm install D:\DSH-MODELING\dsh-sw-forge\packages\surface   # 想走完整闭环
 
 ## 单位是最容易出错的地方
 
-STL 文件里不含单位信息。导入时 `unit` 传错，整个模型会差 1000 倍，而且 SW 不会提醒。
+STL 文件里不含单位信息。`sw_mesh_info` / `sw_mesh_compare` 按毫米解；导入时
+`unit` 传错，整个模型会差 1000 倍，而且 SW 不会提醒。
 
 ```jsonc
 sw_mesh_import({ "path": "D:\\件.stl", "modelType": "solid", "unit": "mm" })
@@ -65,8 +72,6 @@ sw_mesh_import({ "path": "D:\\件.stl", "modelType": "solid", "unit": "mm" })
 
 ## 状态
 
-0.1.0 的四个工具**全部未在真机 SolidWorks 上跑过**。
-
-`sw_mesh_to_surface` 的 `auto` 曲面类型（传给 `SurfaceFromMesh` 的是 `-1`）不是官方文档里的值，是硬凑的。实机报错就改成 `plane` / `cylinder` / `bsurf`。
+0.2.0，23 个 op 实机验收：mesh 两工具走文件解析复活，`sw_mesh_to_surface` 封存。
 
 详细取舍见 `CHANGELOG.md`。

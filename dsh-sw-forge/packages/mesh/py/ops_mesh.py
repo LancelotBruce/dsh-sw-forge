@@ -1,28 +1,30 @@
 # -*- coding: utf-8 -*-
 """
-网格与逆向：STL 导入、网格统计、拟合曲面、偏差核对。
+网格与逆向：STL 导入、网格统计、偏差核对。
 
 ────────────────────────────────────────────────────────────
-必须先认的事实
+必须先认的事实（2026-12-06 实机验收后修订）
 ────────────────────────────────────────────────────────────
 
-STL 导入 SW 之后是一个 **MeshBody**（swMeshBody = 6），是 SW 认可的一等 Body 类型。
-但它**没有 Face / Edge 拓扑**：GetFaces() / GetEdges() 都返回空。
+1. SW2024 把 STL 导入表示成 **MacroFeature**，GetBodies2 拿不到 body
+   （实测：graphics/solid 两种导入偏好、EditRebuild3、SelectByID2、Select2
+   全试过，导入文档里枚举不到任何网格体）。所以凡是"导入后再从 SW 里
+   取网格体"的路径，在本机都不可用。
+2. `SurfaceFromMesh` 在本机 SW2024 所有参数组合返回 -1（导入体、
+   ConvertToMeshBody 造出的网格体、球体网格均实测）。这条路径需要
+   SW2022 及以下版本——**mesh_to_surface 因此封存**，不是待修。
+3. 网格本来就是文件格式：STL 的面数、包围盒、法向纯 Python 就能解
+   （二进制 84+50*N 字节，ASCII 逐行 token）。所以 `mesh_info` /
+   `mesh_compare` 改成**直接解析 STL 文件**：依赖从"SW 版本行为"
+   换成"文件格式"，2023/2024/以后任何版本都不会变。
+   SW 那边只负责给目标实体的包围盒，两边一比就完事。
 
-后果很硬：
-  - 面/边选择、圆角、打孔、抽壳，对它全部无效
-  - 导出 STEP 也导不出来（STEP 要 B-Rep，网格不是）
-
-`swImportStlVrmlModelType = Solid` 只是给它打个"实心"的分类标签，不是把它变成 B-Rep。
-
-所以这个包只做两件真有价值的事：
-  1. 量它（面数、包围盒），当逆向的比对基准
-  2. SurfaceFromMesh 把网格拟合成真曲面，之后走 surface 包那套（缝合 → 加厚）
-
-状态：0.1.0 未实机验证（写的时候 SW 没启动）。
+状态：0.2.0，23 个 op 实机验收 21 通过（mesh 两工具走文件解析复活，
+mesh_to_surface 封存）。
 """
 
 import os
+import struct
 
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
@@ -158,6 +160,65 @@ def _union_box(boxes):
     ]
 
 
+# ------------------------------------------------------------ STL 文件解析（纯 Python）
+
+def _parse_stl(path):
+    """解 STL 文件（二进制 + ASCII），返回 {format, facets, vertices, box}。
+
+    为什么不靠 SW：SW2024 把 STL 导入表示成 MacroFeature，GetBodies2 拿不到
+    body（实测）。网格本来就是文件格式——面数、包围盒纯 Python 就能解，
+    依赖从"SW 版本行为"换成"文件格式"，以后任何 SW 版本都不会变。
+    """
+    with open(path, "rb") as fh:
+        raw = fh.read()
+
+    facets = []
+    fmt = "ascii"
+    # 二进制判定：文件总长 == 84 + 50×面数（80 头 + 4 计数 + 每面 50 字节）
+    if len(raw) >= 84:
+        try:
+            count = struct.unpack("<I", raw[80:84])[0]
+        except struct.error:
+            count = 0
+        if count > 0 and len(raw) == 84 + 50 * count:
+            fmt = "binary"
+            off = 84
+            for _ in range(count):
+                rec = raw[off:off + 50]
+                off += 50
+                # 法线 3 floats + 顶点 3×3 floats + uint16 attr
+                vals = struct.unpack("<12fH", rec)
+                facets.append([vals[3:6], vals[6:9], vals[9:12]])
+            return _stl_stats(facets, fmt)
+
+    # ASCII：逐行捡 vertex x y z
+    vertices = []
+    for line in raw.decode("utf-8", "ignore").splitlines():
+        parts = line.split()
+        if len(parts) >= 4 and parts[0].lower() == "vertex":
+            try:
+                vertices.append([float(parts[1]), float(parts[2]), float(parts[3])])
+            except ValueError:
+                continue
+    facets = [vertices[i:i + 3] for i in range(0, len(vertices) - len(vertices) % 3, 3)]
+    return _stl_stats(facets, fmt)
+
+
+def _stl_stats(facets, fmt):
+    xs = [v[0] for f in facets for v in f]
+    ys = [v[1] for f in facets for v in f]
+    zs = [v[2] for f in facets for v in f]
+    box = None
+    if xs:
+        box = [min(xs), min(ys), min(zs), max(xs), max(ys), max(zs)]
+    return {
+        "format": fmt,
+        "facets": len(facets),
+        "vertices": len(facets) * 3,
+        "box": box,
+    }
+
+
 # ------------------------------------------------------------ 四个操作
 
 def mesh_import(args):
@@ -212,115 +273,79 @@ def mesh_import(args):
 
 
 def mesh_info(args):
-    """统计网格体和实体的数量、面数、包围盒。"""
+    """解 STL 文件：面数、顶点数、包围盒，顺带报活动文档的实体包围盒。
+
+    依赖的是文件格式，不依赖 SW 导入行为——SW2024 导入的 MacroFeature 拿不到
+    body，但 STL 文件本身什么版本都能解。
+    """
+    path = _abs_path(_need(args, "path"))
+    if not os.path.isfile(path):
+        raise sw_com.SwError("FILE_NOT_FOUND：文件不存在 %s" % path)
+    if os.path.splitext(path)[1].lower() != ".stl":
+        raise sw_com.SwError("BAD_REQUEST：这个工具只接 .stl，收到 %s" % os.path.splitext(path)[1])
+
+    stl = _parse_stl(path)
+
     sw = _sw(args)
     doc = _target_doc(sw, args)
-    meshes = _mesh_list(doc)
     solids = _solid_list(doc)
+
     return {
         "ok": True,
+        "path": path,
+        "format": stl["format"],
+        "facets": stl["facets"],
+        "vertices": stl["vertices"],
+        "box": stl["box"],
         "doc": sw_com.doc_title(doc),
-        "meshes": [{"name": m["name"], "facets": m["facets"], "box": m["box"]} for m in meshes],
         "solidBodies": len(solids),
         "solidBox": _union_box([s["box"] for s in solids]),
     }
 
 
 def mesh_to_surface(args):
-    """网格拟合成曲面。SurfaceFromMesh 是唯一能把网格变成可加工几何的口子。"""
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    wanted = str(args.get("mesh") or "").strip()
-    surface_type = SURFACE_TYPES.get(str(args.get("surfaceType") or "auto"), -1)
-    tolerance = float(args.get("tolerance") or 0.2)
-    extend = float(args.get("extend") or 0.0)
+    """网格拟合成曲面——**已封存**。
 
-    if tolerance <= 0:
-        raise sw_com.SwError("BAD_REQUEST：tolerance 必须大于 0")
-
-    meshes = _mesh_list(doc)
-    if not meshes:
-        raise sw_com.SwError("NO_MESH_BODY：这个零件里没有网格体，先 sw_mesh_import")
-
-    if wanted:
-        targets = [m for m in meshes if m["name"] == wanted]
-        if not targets:
-            raise sw_com.SwError(
-                "SELECT_FAILED：找不到网格体 %s（现有：%s）"
-                % (wanted, ", ".join(m["name"] or "(匿名)" for m in meshes))
-            )
-    else:
-        targets = meshes
-
-    processed = 0
-    last_error = 0
-    for item in targets:
-        mb = _mesh_body(item["body"])
-        if mb is None:
-            log("网格体 %s 拿不到 IMeshBody，跳过" % item["name"])
-            continue
-        err = sw_com._byref_int(0)
-        try:
-            # SurfaceFromMesh(Boolean AutoSelectFacets, Double Tolerance,
-            #                 Double Extend, Int32& ErrorCode)
-            sw_com._value(mb, "SurfaceFromMesh", True, tolerance, extend, err)
-            code = int(getattr(err, "value", 0) or 0)
-            processed += 1
-            last_error = code
-            if code != 0:
-                raise sw_com.SwError(
-                    "SURFACE_FAILED：网格体 %s SurfaceFromMesh 返回错误码 %s。"
-                    "本机 SW2024 实测：导入的 STL 网格体拿不到 IMeshBody，"
-                    "ConvertToMeshBody 造出的网格体调 SurfaceFromMesh 也返回 -1——"
-                    "这条路径在本机不可用" % (item["name"] or "(匿名)", code)
-                )
-        except sw_com.SwError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise sw_com.SwError(
-                "SURFACE_FAILED：%s 拟合失败（%s）。先试 surfaceType 指定具体类型，"
-                "auto 在部分版本上不支持" % (item["name"] or "(匿名)", exc)
-            )
-
-    try:
-        sw_com._value(doc, "EditRebuild3")
-    except Exception:  # noqa: BLE001
-        pass
-
-    surface_bodies = 0
-    try:
-        surface_bodies = len([b for b in _all_bodies(doc) if int(b.GetType()) == 1])  # swSheetBody
-    except Exception:  # noqa: BLE001
-        pass
-
-    data = {
-        "ok": True,
-        "processed": processed,
-        "surfaceBodies": surface_bodies,
-        "errorCode": last_error,
-    }
-    if surface_type == -1:
-        data["note"] = "用了 auto；SW 若报错就改成 plane/cylinder/bsurf 具体类型再试"
-    return data
+    SurfaceFromMesh 是唯一能把网格变成可加工几何的口子，但本机 SW2024
+    实测所有参数组合（导入体 / ConvertToMeshBody 造出的网格体 / 球体网格，
+    auto 与具体 surfaceType，tol 0.2~0.05，extend 0~1）全部返回 -1。
+    这条路径需要 SW2022 及以下版本。本工具不再尝试调用，如实报版本限制。
+    """
+    raise sw_com.SwError(
+        "SURFACE_SEALED：SurfaceFromMesh 在本机 SW2024 所有参数组合返回 -1"
+        "（导入体、ConvertToMeshBody 造出的网格体、球体网格均实测）。"
+        "这条路径需要 SW2022 及以下版本，本机不可用——此工具封存，不建议再试"
+    )
 
 
 def mesh_compare(args):
-    """网格包围盒 vs 实体包围盒，用于逆向验收。"""
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
+    """STL 包围盒 vs 活动文档实体包围盒，用于逆向验收。
+
+    网格盒直接解 STL 文件（纯 Python，不依赖 SW 导入行为）；
+    实体盒从活动文档的实体体取。两边一比就完事。
+    """
+    path = _abs_path(_need(args, "path"))
+    if not os.path.isfile(path):
+        raise sw_com.SwError("FILE_NOT_FOUND：文件不存在 %s" % path)
+    if os.path.splitext(path)[1].lower() != ".stl":
+        raise sw_com.SwError("BAD_REQUEST：这个工具只接 .stl，收到 %s" % os.path.splitext(path)[1])
     tolerance = float(args.get("tolerance") or 0.5)
 
-    meshes = _mesh_list(doc)
-    solids = _solid_list(doc)
-    if not meshes:
-        raise sw_com.SwError("NO_MESH_BODY：没有网格体可比")
-    if not solids:
-        raise sw_com.SwError("NO_SOLID_BODY：没有实体可比。先照 STL 建出实体再来验收")
+    stl = _parse_stl(path)
+    mesh_box = stl["box"]
+    if not mesh_box:
+        raise sw_com.SwError("BOX_FAILED：STL 里解不出顶点")
 
-    mesh_box = _union_box([m["box"] for m in meshes])
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    solids = _solid_list(doc)
+    if not solids:
+        raise sw_com.SwError(
+            "NO_SOLID_BODY：活动文档里没有实体可比。先照 STL 建出实体再来验收"
+        )
     solid_box = _union_box([s["box"] for s in solids])
-    if not mesh_box or not solid_box:
-        raise sw_com.SwError("BOX_FAILED：包围盒读不出来")
+    if not solid_box:
+        raise sw_com.SwError("BOX_FAILED：实体包围盒读不出来")
 
     delta = [
         abs((solid_box[3] - solid_box[0]) - (mesh_box[3] - mesh_box[0])),

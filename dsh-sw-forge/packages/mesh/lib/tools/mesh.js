@@ -2,13 +2,14 @@
  * 网格与逆向的四个工具。
  *
  * 这块的核心事实（写在 description 里，因为模型必须先知道才不会乱试）：
- *   STL 导入 SW 之后是 **MeshBody**（swMeshBody=6），是 SW 认可的一等 Body 类型，
- *   不是"认不出来的垃圾"。但它**没有 Face/Edge 拓扑**——GetFaces()/GetEdges() 返回空。
- *   所以面/边选择、圆角、打孔、抽壳这些对它全都无效，导出 STEP 也不行。
+ *   SW2024 把 STL 导入表示成 MacroFeature，GetBodies2 拿不到 body——
+ *   凡是"导入后再从 SW 里取网格体"的路径在本机都不可用。
+ *   所以 sw_mesh_info / sw_mesh_compare 不靠 SW 取网格体，而是**纯 Python
+ *   直接解 STL 文件**（面数、顶点数、包围盒）——依赖从"SW 版本行为"换成
+ *   "文件格式"，任何 SW 版本都成立。SW 那边只负责给目标实体的包围盒。
  *
- *   能做的事只有两件：
- *     1. 量它（面数、包围盒），用来当逆向的比对基准
- *     2. 用 SurfaceFromMesh 把网格拟合成真曲面，再拿曲面去走曲面包的老路
+ *   sw_mesh_to_surface 已封存：SurfaceFromMesh 在 SW2024 所有参数组合
+ *   返回 -1，这条路径需要 SW2022 及以下版本。
  */
 
 import { defineTool } from '../registry.js'
@@ -27,7 +28,7 @@ export function makeMeshTools({ call }) {
     description:
       '把 STL 文件导入成 SolidWorks 零件。modelType 决定导入身份：solid=可当实体的网格体（推荐），' +
       'surface=曲面体，graphics=纯显示用图形体（不可计算，一般不选）。' +
-      '导入后是网格体，没有面边拓扑，别指望能对它加圆角。',
+      '注意：本机 SW2024 导入后枚举不到网格体（MacroFeature），meshBodies=0 是事实不是错误。',
     parameters: {
       type: 'object',
       properties: {
@@ -68,13 +69,16 @@ export function makeMeshTools({ call }) {
   tools.push(defineTool({
     name: 'sw_mesh_info',
     description:
-      '统计当前零件里的网格体：有几个、三角面总数、各自包围盒。' +
-      '逆向时先用它量出 STL 的尺寸，再拿实体模型去对——这是唯一能用来验收的基准。',
+      '解 STL 文件（纯 Python，不靠 SW 导入行为）：格式（二进制/ASCII）、三角面数、顶点数、包围盒，' +
+      '顺带报活动文档的实体包围盒。逆向时先用它量出 STL 的尺寸，再拿实体模型去对——' +
+      '这是唯一能用来验收的基准。依赖的是文件格式，任何 SW 版本都成立。',
     parameters: {
       type: 'object',
       properties: {
+        path: { type: 'string', description: 'STL 文件绝对路径' },
         doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
       },
+      required: ['path'],
       additionalProperties: false,
     },
     output: textOnly,
@@ -82,12 +86,13 @@ export function makeMeshTools({ call }) {
     async execute(args, exec) {
       try {
         const d = await call('mesh_info', args, exec)
-        if (!d.meshes?.length) return { text: '这个零件里没有网格体（可能还没导入 STL，或者已拟合成曲面）。' }
-        const lines = [`网格体 ${d.meshes.length} 个:`]
-        for (const m of d.meshes) {
-          lines.push(`  ${m.name || '(匿名)'}: ${m.facets} 面${m.box ? `　包围盒 ${fmtBox(m.box)}` : ''}`)
-        }
-        if (d.solidBodies !== undefined) lines.push(`同零件里的实体: ${d.solidBodies} 个`)
+        const lines = [
+          `STL: ${d.path}`,
+          `格式: ${d.format}，三角面 ${d.facets}，顶点 ${d.vertices}`,
+        ]
+        if (d.box) lines.push(`包围盒: ${fmtBox(d.box)}`)
+        if (d.solidBodies !== undefined) lines.push(`活动文档实体: ${d.solidBodies} 个`)
+        if (d.solidBox) lines.push(`实体包围盒: ${fmtBox(d.solidBox)}`)
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
@@ -98,10 +103,8 @@ export function makeMeshTools({ call }) {
   tools.push(defineTool({
     name: 'sw_mesh_to_surface',
     description:
-      '把网格体拟合成真正的曲面（SurfaceFromMesh）。这是逆向唯一能走通的路：' +
-      '网格 → 曲面 → 缝合 → 加厚 → 得到有拓扑的实体。' +
-      '曲面类型选 plane/cylinder/cone/sphere/torus/bsurf；自动（auto）会让 SW 逐块判断。' +
-      '拟合容差越小越贴合、面数越多，0.1~0.5 mm 一般够用。',
+      '【已封存】网格拟合成曲面（SurfaceFromMesh）。本机 SW2024 所有参数组合返回 -1，' +
+      '这条路径需要 SW2022 及以下版本。不要再试，直接改用 sw_mesh_info + sw_mesh_compare 走文件解析验收。',
     parameters: {
       type: 'object',
       properties: {
@@ -139,14 +142,17 @@ export function makeMeshTools({ call }) {
   tools.push(defineTool({
     name: 'sw_mesh_compare',
     description:
-      '逆向验收：把同一零件里的网格体包围盒和实体包围盒摆在一起比，给出三个方向的偏差。' +
-      '适合"导入了 STL、又照着建了一个实体"的场景。差得多就是建歪了，别急着往下做。',
+      '逆向验收：STL 文件（纯 Python 解）的包围盒 vs 活动文档实体包围盒，给出三个方向的偏差。' +
+      '适合"导入了 STL、又照着建了一个实体"的场景。差得多就是建歪了，别急着往下做。' +
+      '网格盒不靠 SW 导入行为，任何 SW 版本都成立。',
     parameters: {
       type: 'object',
       properties: {
+        path: { type: 'string', description: 'STL 文件绝对路径' },
         tolerance: { type: 'number', description: '允许偏差 mm，默认 0.5' },
         doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
       },
+      required: ['path'],
       additionalProperties: false,
     },
     output: textOnly,
@@ -155,7 +161,7 @@ export function makeMeshTools({ call }) {
       try {
         const d = await call('mesh_compare', args, exec)
         const lines = []
-        if (d.meshBox) lines.push(`网格包围盒: ${fmtBox(d.meshBox)}`)
+        if (d.meshBox) lines.push(`STL 包围盒: ${fmtBox(d.meshBox)}`)
         if (d.solidBox) lines.push(`实体包围盒: ${fmtBox(d.solidBox)}`)
         if (d.delta) {
           lines.push(`尺寸差: ΔX ${round(d.delta[0])} / ΔY ${round(d.delta[1])} / ΔZ ${round(d.delta[2])} mm`)

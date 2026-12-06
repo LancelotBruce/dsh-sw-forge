@@ -1,5 +1,42 @@
 # 版本记录
 
+## [0.2.0] - 2026-12-06
+
+SW2024 实机验收后的大改：两个工具从"依赖 SW 导入行为"改成"纯 Python 解 STL 文件"，
+一个工具封存。
+
+### 变更
+
+- `sw_mesh_info` / `sw_mesh_compare` 改成**直接解析 STL 文件**（二进制 84+50×N 字节 +
+  ASCII 逐行 token），返回面数、顶点数、包围盒。网格盒不再从 SW 的 body 取——
+  SW2024 导入的 MacroFeature 拿不到 body，但文件本身什么版本都能解。依赖从
+  "SW 版本行为"换成"文件格式"，2023/2024/以后都不会变。`sw_mesh_compare` 的
+  实体盒仍从活动文档的实体体取，两边一比。
+- `sw_mesh_to_surface` **封存**：`SurfaceFromMesh` 在本机 SW2024 所有参数组合
+  （导入体 / `ConvertToMeshBody` 造出的网格体 / 球体网格，auto 与具体类型，
+  tol 0.2~0.05，extend 0~1）全部返回 -1。这条路径需要 **SW2022 及以下版本**。
+  不再尝试调用，直接报 `SURFACE_SEALED` 版本限制。
+- `sw_mesh_import` 保留：导入成功但枚举不到网格体是事实不是错误——SW2024 把
+  STL 导入表示成 MacroFeature，`meshBodies` 恒为 0。返回里写明这一点。
+- 不做 `ConvertToMeshBody` 路线：转换出的网格和原实体比必然相等，测出来的
+  "通过"是假的。
+
+### 验证
+
+- 23 个 op 五级实机验收（L0~L5）：`sw_mesh_info` / `sw_mesh_compare` 走文件解析
+  复活；`sw_mesh_to_surface` 报 `SURFACE_SEALED`；`sw_mesh_import` 打开 STL ok、
+  `meshBodies=0`（自洽）。
+
+### 决策记录
+
+**2026-12-06 为什么 `sw_mesh_info` / `sw_mesh_compare` 改成解文件而不是修导入。**
+SW2024 的导入行为（MacroFeature 不可枚举）是版本行为，修不了也不该修——网格
+本来就是文件格式，解析它不需要 SW 参与。这样两个工具在任何 SW 版本上都成立。
+
+**2026-12-06 为什么 `sw_mesh_to_surface` 封存而不是标"待修"。**
+`SurfaceFromMesh` 返回 -1 不是参数没调对，是这条 API 在 SW2024 上不可用
+（需 SW2022 及以下）。标"待修"会让人反复试；标版本限制，一次说清。
+
 ## [0.1.1] - 2026-12-06
 
 SW2024 实机联调：四个网格工具各跑一轮。
@@ -57,12 +94,12 @@ sw_mesh_import → sw_mesh_info（量基准）→ sw_mesh_to_surface（拟合）
 - `sw_mesh_import` 会**改掉用户的全局 STL 导入偏好**（208/210）且不还原。如果用户平时习惯用别的设置，这一条会烦人。
 - `sw_mesh_compare` 只比包围盒，不比形状。体积一样、形状不同的情况它看不出来。
 
-## [0.2.0] - 计划中
+## [0.3.0] - 计划中
 
 - `sw_mesh_volume`：网格体的体积和表面积（`IMeshBody.GetFacets` 自己算，或走质量属性）
 - `sw_mesh_decimate`：网格抽稀，几十万面的 STL 拟合前先减面
 - `sw_mesh_section`：沿指定平面切一刀，看截面轮廓对不对
-- `sw_mesh_to_surface` 解析 `SurfaceFromMesh` 的返回值，报出真实生成了几个面
+- `sw_mesh_to_surface` 留在封存状态：只有在 SW2022 及以下的机器上才值得重新启用
 
 ---
 
