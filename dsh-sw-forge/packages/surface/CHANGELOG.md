@@ -1,0 +1,78 @@
+# 版本记录
+
+## [0.1.0] - 2026-12-06
+
+第一个版本。曲面从"零"到"能造六种"，工具数压在 6 个。
+
+为什么单独成包而不是塞进核心包：曲面那 473 个方法全走 `I*FeatureData` 两步式
+（`GetDefinition` → 改 → `ModifyDefinition`），和拉伸/切除的接口簇几乎不重叠，
+失败模式也不同（多数是选择集不对，不是参数不对）。混在一个包里，模型会更频繁地选错工具。
+
+### 新增
+
+| 工具 | 干什么 | 底层 API |
+| --- | --- | --- |
+| `sw_surf_revolve` | 草图绕轴转出曲面 | `IFeatureManager.InsertRevolvedRefSurface(Angle, Reverse, Angle2, RevType)` |
+| `sw_surf_sweep` | 轮廓沿路径扫出曲面 | `InsertSweepSurface3`（14 参，支持圆形轮廓） |
+| `sw_surf_loft` | 多轮廓放样 | `InsertProtrusionBlend2`（18 参） |
+| `sw_surf_fill` | 闭合边界补面 | `InsertFillSurface2(Resolutions, Options, ...)` |
+| `sw_surf_stitch` | 缝合曲面，可缝成实体 | `InsertSewRefSurface(UseGapFilters, TryToFormSolid, MergeEntities, KnitTolerance, MaxGap)` |
+| `sw_surf_thicken` | 曲面加厚成实体 | `FeatureBossThicken(Thickness, Direction, FaceIndex, FillVolume, Merge, FeatScope, AutoSelect)` |
+
+六个工具全部**先选后调**：先把对象选进选择集、带上 mark，再调 `Insert*`。
+参数里没有一个是坐标——传的是草图名。
+
+### 三个必须记下来的技术约定
+
+**角度是弧度。**
+SW 的 API 里凡是角度参数都是弧度，UI 上才显示成度。Node 侧收"度"，在 `ops_surface.py`
+里 `math.radians()` 一次，别在别处再转。这条和圆周阵列 `Spacing` 那个老坑同源。
+
+**靠选择 mark 区分"谁是轮廓、谁是路径"。**
+这些 `Insert*` 方法不吃参数，吃的是调用前选择集里的对象和 mark。本版按 SW 官方示例惯例：
+
+| 对象 | mark |
+| --- | --- |
+| 轮廓 / 首轮廓 | 1 |
+| 第 2、3…轮廓 | 2、3、… |
+| 路径 | 4 |
+| 引导线 | 4 |
+
+这套 mark 惯例**不在 DLL 里**，反射查不到，只能实机试。所以每个 op 失败时都会把
+"选了什么、mark 几"写进错误信息，方便对照排查。
+
+**选名字，不选坐标。**
+草图有确定名字（`Sketch1`…），面没有。按 `SelectByID2` 用名字选，比射线反查边稳得多——
+这也是"曲面反而比圆角好做"的原因：曲面的输入是草图，草图有名。
+
+### 验证
+
+- 6 个 JS 文件 `node --check` 通过；`ops_surface.py` 能 `py_compile`。
+- 核心包带 `SW_FORGE_OP_PATH` 启动时，本包 6 个 op 被正确发现，总数 8 → 14。
+- **六个工具全部未在真机 SolidWorks 上跑过**（写代码时 SW 没启动）。
+  实机验证时重点看两件事：mark 惯例对不对、`InsertRevolvedRefSurface` 是否接受"草图+轴"这种选法。
+
+### 已知问题
+
+- `sw_surf_fill` 的边界选择会依次试 `EDGE` / `SKETCH` / `REFERENCE` 三种类型，命中看 SW 心情；找不到时只记日志不报错，可能补出一张空面。
+- `sw_surf_loft` 没有做"轮廓起点对齐"的处理。放样扭曲时用户得自己在草图里调起点。
+- 缝合的 `MaxValueForGapRange` 目前取 `tolerance×10`，是个经验值，没有理论依据。
+- 加厚方向 `side1/side2/both` 映射到 `0/1/2`，**未验证**——如果加厚方向反了，就是这里。
+
+## [0.2.0] - 计划中
+
+- `sw_surf_trim`：曲面剪裁（`InsertCutSurface`）
+- `sw_surf_extend`：延伸（`InsertUntrimSurface`）
+- `sw_surf_ruled`：直纹面（`InsertRuledSurfaceFromEdge`）
+- 把 mark 惯例实机校准后写进 README，不再标"待验证"
+
+---
+
+## 决策记录
+
+**2026-12-06 为什么 0.1.0 只做六个，不做剪裁和延伸。**
+剪裁和延伸的失败模式更隐蔽（面被剪没了但特征树显示成功），在没有实机验证过基础六个之前
+不该往上叠。先把"能造面 + 能缝 + 能加厚"这条主干闭合。
+
+**2026-12-06 为什么曲面不给 `sw_surf_status`。**
+`sw_forge_status` 已经查了桥、SW、当前文档三件事，再开一个只会让模型多调一次。

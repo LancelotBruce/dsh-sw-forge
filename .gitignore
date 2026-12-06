@@ -1,0 +1,20 @@
+# 私有部署密钥与浏览器自动化状态（含私钥，绝不提交）
+.git-keys/
+.bsk-home/
+
+# 第三方参考实现与二进制样本（体量大、版权不属于本项目）
+assets/community-plugins/
+assets/samples/
+
+# 临时/废弃草稿
+trash/
+
+# 构建产物与二进制
+*.js.map
+*.zip
+*.stl
+*.sldasm
+*.sldprt
+*.slddrw
+*.bmp
+*.png

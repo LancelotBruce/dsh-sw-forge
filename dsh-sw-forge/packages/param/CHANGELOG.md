@@ -1,0 +1,73 @@
+# 版本记录
+
+## [0.1.0] - 2026-12-06
+
+第一个版本。参数与配置，五个工具。
+
+这套东西不造几何，改的是"已经存在的模型"：同一张图改尺寸出系列件、切配置对比方案、
+交付前自查。接口簇和建模、曲面、网格完全不重叠，所以单独成包。
+
+### 新增
+
+| 工具 | 干什么 | 底层 API |
+| --- | --- | --- |
+| `sw_param_list` | 列尺寸（名字/值/所属特征）、配置名、方程式 | 遍历 `IFeature.GetFirstDisplayDimension` → `IDisplayDimension.GetDimension2` |
+| `sw_param_set` | 按名字批量改尺寸，改完回读核对 | `IModelDoc2.Parameter(name)` → `IDimension.SetSystemValue3` |
+| `sw_param_config` | 列配置 / 切配置 / 新建配置 | `GetConfigurationNames` / `ShowConfiguration2` / `AddConfiguration3` |
+| `sw_param_equation` | 方程式的列 / 加 / 删 | `IEquationMgr.GetCount/Equation/Add2/Delete` |
+| `sw_param_check` | 重建 + 欠定义草图 + 特征统计 | `EditRebuild3` / `Extension.GetWhatsWrongCount` / `ISketch.GetConstrainedStatus` |
+
+### 两个写死的地方，都是踩过才知道的
+
+**配置范围不是从 0 开始的连续值。**
+`swSetValueInConfiguration_e` 实测值：
+
+| 常量 | 值 |
+| --- | --- |
+| `swSetValue_NoConfiguration` | -1 |
+| `swSetValue_UseCurrentSetting` | 0 |
+| `swSetValue_InThisConfiguration` | **1** |
+| `swSetValue_InAllConfigurations` | **2** |
+| `swSetValue_InSpecificConfigurations` | **3** |
+
+常识会以为"当前配置"是 0，实际是 1。改错范围会把整个系列的配置一起改掉，
+而且 SW 不会报错。所以这里显式写死这几个数，不做加减推算。
+
+**草图约束状态也是这套逻辑。**
+`swConstrainedStatus_e` 里 `swUnderConstrained = 2`、`swFullyConstrained = 3`，
+不是 0/1。同样写死。
+
+**单位链：mm → 米。**
+Node 侧一律 mm，Python 侧 `/1000` 再交给 `SystemValue`（米）。漏转一次就是 1000 倍误差，
+所以 `sw_param_set` 写完之后**立刻回读**，跟目标值比，对不上直接报"写进去 X，读回来 Y"。
+
+### 验证
+
+- 5 个 JS 文件 `node --check` 通过；`ops_param.py` 能 `py_compile`。
+- 核心包带 `SW_FORGE_OP_PATH` 启动时，本包 5 个 op 被正确发现，总数 8 → 13。
+- **五个工具全部未在真机 SolidWorks 上跑过。**
+
+### 已知问题
+
+- `sw_param_list` 只能列"显示尺寸"（`GetFirstDisplayDimension` 链）。草图里没显示的尺寸、被抑制特征的尺寸会漏。
+- `sw_param_set` 只改尺寸值，不能改尺寸的驱动关系（比如把"由零件驱动"改成"由草图驱动"）。
+- `sw_param_check` 的欠定义判断依赖 `IFeature.GetSpecificFeature2()` 返回 `ISketch`，某些 SW 版本上草图特征走的不是这条路，会静默跳过（只记 stderr）。
+- 没有"改完自动导出对比"的能力。系列件批量改造还得自己循环调 `sw_forge_export`。
+
+## [0.2.0] - 计划中
+
+- `sw_param_batch`：读一张表（JSON 或 CSV）批量生成配置 + 导出，做系列件
+- `sw_param_table_driven`：设计表（Design Table）的读写
+- `sw_param_interference`：批量改尺寸后自动跑干涉检查，抓"改大了一点点就撞上"的情况
+
+---
+
+## 决策记录
+
+**2026-12-06 为什么 `sw_param_set` 不返回 `SetSystemValue3` 的返回码就完事。**
+返回码 0 不代表值生效了——配置范围写错、尺寸被子配置锁定，都可能返回成功但实际没变。
+回读一遍是唯一能证明的，成本几乎为零。
+
+**2026-12-06 为什么配置管理和尺寸修改分成两个工具。**
+改尺寸是高频（一个系列几十次），切配置是低频且危险（会改变当前模型形状）。
+合在一起，模型容易在"只想改个尺寸"的时候顺手切了配置。

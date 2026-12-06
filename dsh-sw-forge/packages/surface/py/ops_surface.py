@@ -1,0 +1,357 @@
+# -*- coding: utf-8 -*-
+"""
+曲面操作：旋转面、扫描面、放样面、填充面、缝合、加厚。
+
+由核心包的 forge_server.py 通过 SW_FORGE_OP_PATH 发现并合并进操作表。
+
+────────────────────────────────────────────────────────────
+三个必须说清楚的地方
+────────────────────────────────────────────────────────────
+
+1) 角度全部是弧度。
+   SW 的 API 里凡是角度参数都是弧度，只有 UI 上显示成度。Node 侧收的是"度"，
+   在这里统一 radians() 一次，别在别处再转。
+
+2) 靠选择 mark 区分"谁是轮廓、谁是路径"。
+   SolidWorks 这些 Insert* 方法不吃参数，吃的是**调用前选择集里的对象和 mark**。
+   本文件按 SW 官方示例的惯例：
+       轮廓 / 首轮廓        mark = 1
+       路径                 mark = 4
+       放样的第 2、3…轮廓   mark = 2, 3, …
+       引导线               mark = 4
+   这套 mark 惯例没法靠反射验证（它不在 DLL 里），必须在真机上过一遍。
+   所以每个 op 失败时都会把"选了什么、mark 几"写进错误信息，方便对照排查。
+
+3) 选名字，不选坐标。
+   草图有确定名字（Sketch1…），面没有。所有工具都按 SelectByID2 用名字选，
+   比射线找面稳得多——这是曲面反而比圆角好做的原因。
+
+状态：0.1.0 全部为**未实机验证**（写的时候 SW 没启动）。逐个跑过再改成"已验证"。
+"""
+
+import math
+
+import sw_com
+from sw_forge_runtime import _sw, _target_doc, _need, log
+
+
+# ------------------------------------------------------------ 选择辅助
+
+def _select(ext, name, kind, mark, append):
+    """SelectByID2 的一层薄包装，失败时把尝试过的类型带出来。"""
+    try:
+        ok = bool(ext.SelectByID2(name, kind, 0.0, 0.0, 0.0, bool(append), int(mark), None, 0))
+    except Exception:  # noqa: BLE001
+        ok = False
+    return ok
+
+
+def _select_first(ext, name, kinds, mark, append=False):
+    """按候选类型依次试，命中即返回。返回 (成功, 用了哪个类型)。"""
+    for kind in kinds:
+        if _select(ext, name, kind, mark, append):
+            return True, kind
+    return False, ""
+
+
+def _sheet_bodies(doc):
+    """零件里所有可见的曲面体。"""
+    try:
+        got = doc.GetBodies2(1, True)  # swSheetBody = 1
+    except Exception as exc:  # noqa: BLE001
+        log("GetBodies2 失败: %s" % exc)
+        return []
+    if not got:
+        return []
+    return list(got)
+
+
+def _body_name(body):
+    try:
+        return str(body.Name or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _select_bodies(doc, names, mark=1):
+    """按名字选曲面体；names 为空就全选。返回真正选中的个数。"""
+    targets = _sheet_bodies(doc)
+    if not targets:
+        raise sw_com.SwError("NO_SURFACE_BODY：这个零件里没有曲面体。先做出曲面再来这一步")
+    if names:
+        wanted = {str(n) for n in names}
+        picked = [b for b in targets if _body_name(b) in wanted]
+        missing = wanted - {_body_name(b) for b in picked}
+        if missing:
+            raise sw_com.SwError(
+                "SELECT_FAILED：找不到这些曲面体 %s（现有：%s）"
+                % (", ".join(sorted(missing)), ", ".join(_body_name(b) for b in targets))
+            )
+    else:
+        picked = targets
+
+    count = 0
+    first = True
+    for body in picked:
+        try:
+            if body.Select2(not first, int(mark)):
+                count += 1
+        except Exception as exc:  # noqa: BLE001
+            log("选曲面体 %s 失败: %s" % (_body_name(body), exc))
+        first = False
+    if count == 0:
+        raise sw_com.SwError("SELECT_FAILED：曲面体一个都没选上")
+    return count
+
+
+# ------------------------------------------------------------ 结果回报
+
+def _report(doc, feat, note=""):
+    """任何曲面特征做完都走这里：回读特征名、实体类型、面积、体积。"""
+    data = {"ok": True}
+    if feat is not None:
+        try:
+            data["feature"] = str(sw_com._value(feat, "Name") or "?")
+        except Exception:  # noqa: BLE001
+            data["feature"] = "?"
+    try:
+        doc.EditRebuild3()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        snap = sw_com.geometry_snapshot(doc)
+        for key in ("volumeMm3", "areaMm2", "bodyType", "rebuildErrors"):
+            if key in snap:
+                data[key] = snap[key]
+    except Exception as exc:  # noqa: BLE001
+        log("geometry_snapshot 失败: %s" % exc)
+    try:
+        data["bodies"] = len(_sheet_bodies(doc))
+    except Exception:  # noqa: BLE001
+        pass
+    if note:
+        data["note"] = note
+    return data
+
+
+def _fail_feature(feat, what, detail):
+    if feat is None:
+        raise sw_com.SwError("FEATURE_FAILED：%s 没生成（%s）。多半是选择集不对，先用 sw_forge_inspect 看特征树" % (what, detail))
+    return feat
+
+
+# ------------------------------------------------------------ 六个操作
+
+def surf_revolve(args):
+    """旋转曲面。草图绕轴转。"""
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    sketch = str(_need(args, "sketch"))
+    angle = float(args.get("angle") or 360.0)
+    if angle <= 0:
+        raise sw_com.SwError("BAD_REQUEST：angle 必须大于 0")
+
+    ext = doc.Extension
+    sw_com._clear_selection(doc)
+
+    ok, used = _select_first(ext, sketch, ["SKETCH"], 4)
+    if not ok:
+        raise sw_com.SwError(
+            "SELECT_FAILED：选不中草图 %s。特征树里的确切名字要用 sw_forge_inspect 查，别凭记忆"
+            % sketch
+        )
+
+    axis = str(args.get("axis") or "").strip()
+    axis_kind = ""
+    if axis:
+        ok, axis_kind = _select_first(ext, axis, ["AXIS", "EDGE", "SKETCH"], 1, append=True)
+        if not ok:
+            raise sw_com.SwError(
+                "SELECT_FAILED：选不中回转轴 %s（试过 AXIS / EDGE / SKETCH 三种类型）。"
+                "也可以不给 axis，改在草图里画一条中心线" % axis
+            )
+
+    rev_type = {"one": 0, "mid": 1, "two": 2}.get(str(args.get("revType") or "one"), 0)
+    fm = doc.FeatureManager
+    feat = fm.InsertRevolvedRefSurface(
+        math.radians(angle),
+        bool(args.get("reverse", False)),
+        0.0,
+        rev_type,
+    )
+    detail = "草图 %s mark4%s" % (sketch, "，轴 %s(%s) mark1" % (axis, axis_kind) if axis else "，无轴")
+    _fail_feature(feat, "旋转曲面", detail)
+    return _report(doc, feat)
+
+
+def surf_sweep(args):
+    """扫描曲面。轮廓沿路径扫。"""
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    path = str(_need(args, "path"))
+    profile = str(args.get("profile") or "").strip()
+    circular = bool(args.get("circularProfile", False))
+    diameter = float(args.get("diameter") or 10.0)
+    twist = float(args.get("twist") or 0.0)
+
+    if not profile and not circular:
+        raise sw_com.SwError("BAD_REQUEST：要么给 profile（轮廓草图），要么 circularProfile=true")
+
+    ext = doc.Extension
+    sw_com._clear_selection(doc)
+
+    if profile:
+        ok, _ = _select_first(ext, profile, ["SKETCH"], 1)
+        if not ok:
+            raise sw_com.SwError("SELECT_FAILED：选不中轮廓草图 %s" % profile)
+
+    ok, _ = _select_first(ext, path, ["SKETCH"], 4, append=bool(profile))
+    if not ok:
+        raise sw_com.SwError("SELECT_FAILED：选不中路径草图 %s" % path)
+
+    fm = doc.FeatureManager
+    # (Propagate, TwistCtrlOption, KeepTangency, BAdvancedSmoothing,
+    #  StartMatchingType, EndMatchingType, PathAlign, UseFeatScope, UseAutoSelect,
+    #  TwistAngle, BMergeSmoothFaces, CircularProfile, CircularProfileDiameter, Direction)
+    feat = fm.InsertSweepSurface3(
+        True, 0, True, True,
+        0, 0, 0, False, False,
+        math.radians(twist), False, circular, diameter, 0,
+    )
+    detail = "轮廓 %s mark1，路径 %s mark4" % (profile or "圆形", path)
+    _fail_feature(feat, "扫描曲面", detail)
+    return _report(doc, feat)
+
+
+def surf_loft(args):
+    """放样曲面。多轮廓依次放样。"""
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    profiles = [str(p) for p in (args.get("profiles") or [])]
+    if len(profiles) < 2:
+        raise sw_com.SwError("BAD_REQUEST：profiles 至少要两个草图")
+
+    ext = doc.Extension
+    sw_com._clear_selection(doc)
+
+    for index, name in enumerate(profiles):
+        ok, _ = _select_first(ext, name, ["SKETCH"], index + 1, append=index > 0)
+        if not ok:
+            raise sw_com.SwError(
+                "SELECT_FAILED：选不中第 %d 张轮廓 %s。放样要求每张轮廓都是独立草图"
+                % (index + 1, name)
+            )
+
+    guides = [str(g) for g in (args.get("guides") or []) if str(g).strip()]
+    for name in guides:
+        ok, _ = _select_first(ext, name, ["SKETCH", "EDGE"], 4, append=True)
+        if not ok:
+            log("引导线 %s 没选上，继续" % name)
+
+    fm = doc.FeatureManager
+    # (Closed, KeepTangency, ForceNonRational, TessToleranceFactor,
+    #  StartMatchingType, EndMatchingType, StartTangentLength, EndTangentLength,
+    #  StartTangentDir, EndTangentDir, IsThinBody, Thickness1, Thickness2, ThinType,
+    #  Merge, UseFeatScope, UseAutoSelect, GuideCurveInfluence)
+    feat = fm.InsertProtrusionBlend2(
+        bool(args.get("closed", False)), True, True, 1.0,
+        0, 0, 0.0, 0.0,
+        False, False, False, 0.0, 0.0, 0,
+        False, False, False, 0,
+    )
+    detail = "轮廓 %s（mark 1..%d）" % ("、".join(profiles), len(profiles))
+    _fail_feature(feat, "放样曲面", detail)
+    return _report(doc, feat)
+
+
+def surf_fill(args):
+    """填充曲面。闭合边界补面。"""
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    names = [str(n) for n in (args.get("boundaries") or []) if str(n).strip()]
+    resolution = int(args.get("resolution") or 32)
+
+    ext = doc.Extension
+    if names:
+        sw_com._clear_selection(doc)
+        for index, name in enumerate(names):
+            ok, _ = _select_first(ext, name, ["EDGE", "SKETCH", "REFERENCE"], 1, append=index > 0)
+            if not ok:
+                log("边界 %s 没选上，继续" % name)
+
+    try:
+        import pythoncom
+        from win32com.client import VARIANT
+        empty = VARIANT(pythoncom.VT_EMPTY, None)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：缺 pywin32（%s）" % exc)
+
+    fm = doc.FeatureManager
+    # (Resolutions, Options, VPatchBoundaries, VCurvatureControlType, VFaces, VConstraintCurves)
+    feat = fm.InsertFillSurface2(resolution, 0, empty, empty, empty, empty)
+    detail = "边界 %s" % ("、".join(names) if names else "沿用当前选择集")
+    _fail_feature(feat, "填充曲面", detail)
+    return _report(doc, feat)
+
+
+def surf_stitch(args):
+    """缝合曲面，可尝试形成实体。"""
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    names = [str(n) for n in (args.get("bodies") or []) if str(n).strip()]
+    form_solid = bool(args.get("formSolid", True))
+    tol = float(args.get("tolerance") or 0.01)
+    if tol <= 0:
+        raise sw_com.SwError("BAD_REQUEST：tolerance 必须大于 0")
+
+    sw_com._clear_selection(doc)
+    count = _select_bodies(doc, names, mark=1)
+
+    fm = doc.FeatureManager
+    # (UseGapFilters, TryToFormSolid, MergeEntities, KnitTolerance, MaxValueForGapRange)
+    feat = fm.InsertSewRefSurface(True, form_solid, True, tol, max(tol * 10.0, tol + 0.01))
+    _fail_feature(feat, "缝合曲面", "选了 %d 个曲面体 mark1，公差 %s mm" % (count, tol))
+    note = "缝成实体" if form_solid else "仍为曲面"
+    return _report(doc, feat, note=note)
+
+
+def surf_thicken(args):
+    """曲面加厚成实体。"""
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    thickness = float(_need(args, "thickness"))
+    if thickness <= 0:
+        raise sw_com.SwError("BAD_REQUEST：thickness 必须大于 0")
+
+    names = [str(n) for n in (args.get("bodies") or []) if str(n).strip()]
+    direction = {"side1": 0, "side2": 1, "both": 2}.get(str(args.get("direction") or "side1"), 0)
+
+    sw_com._clear_selection(doc)
+    existing = 0
+    try:
+        existing = int(doc.SelectionManager.GetSelectedObjectCount2(-1) or 0)
+    except Exception:  # noqa: BLE001
+        existing = 0
+    if names or existing == 0:
+        _select_bodies(doc, names, mark=1)
+
+    fm = doc.FeatureManager
+    # (Thickness, Direction, FaceIndex, FillVolume, Merge, UseFeatScope, UseAutoSelect)
+    feat = fm.FeatureBossThicken(
+        thickness, direction, 0,
+        not bool(args.get("merge", False)),
+        bool(args.get("merge", False)),
+        False, True,
+    )
+    _fail_feature(feat, "曲面加厚", "厚度 %s mm，方向 %s" % (thickness, args.get("direction") or "side1"))
+    return _report(doc, feat)
+
+
+OPS = {
+    "surf_revolve": surf_revolve,
+    "surf_sweep": surf_sweep,
+    "surf_loft": surf_loft,
+    "surf_fill": surf_fill,
+    "surf_stitch": surf_stitch,
+    "surf_thicken": surf_thicken,
+}

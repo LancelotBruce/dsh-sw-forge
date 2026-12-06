@@ -1,0 +1,388 @@
+# -*- coding: utf-8 -*-
+"""
+参数与配置：列尺寸、批量改尺寸、配置管理、方程式、设计自查。
+
+────────────────────────────────────────────────────────────
+两个容易踩死的点
+────────────────────────────────────────────────────────────
+
+1) 单位链：Node 侧 mm → 这里转米 → SW 的 SystemValue 是米。
+   漏转一次就是 1000 倍的错误，而且模型看起来"只是小了一点点"。
+   所以 set 之后必须回读，本文件的做法是写完立刻读回来跟目标值比。
+
+2) 配置范围用的是 swSetValueInConfiguration_e，值是反直觉的：
+       swSetValue_InThisConfiguration      = 1
+       swSetValue_InAllConfigurations      = 2
+       swSetValue_InSpecificConfigurations = 3
+   （不是从 0 开始的连续值，0 是 UseCurrentSetting）。
+   改错范围会把整个系列的配置一起改掉，所以这里显式写死这几个数，不做加减推算。
+
+状态：0.1.0 未实机验证。
+"""
+
+import sw_com
+from sw_forge_runtime import _sw, _target_doc, _need, log
+
+# swSetValueInConfiguration_e
+SET_THIS = 1
+SET_ALL = 2
+SET_SPECIFIC = 3
+
+# swConstrainedStatus_e
+CONSTRAINED_NAMES = {
+    1: "未知",
+    2: "欠定义",
+    3: "完全定义",
+    4: "过定义",
+    5: "无解",
+    6: "无效解",
+    7: "自动求解关闭",
+}
+UNDER_CONSTRAINED = 2
+
+
+# ------------------------------------------------------------ 辅助
+
+def _features(doc):
+    """按特征树顺序吐 IFeature。FirstFeature / GetNextFeature 是唯一可靠的全量遍历。"""
+    feat = doc.FirstFeature()
+    guard = 0
+    while feat is not None and guard < 2000:
+        yield feat
+        guard += 1
+        feat = feat.GetNextFeature()
+
+
+def _feature_name(feat):
+    try:
+        return str(feat.Name or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _collect_dimensions(doc, limit):
+    """遍历特征 → 显示尺寸 → IDimension。拿的是 FullName，可以直接喂 doc.Parameter。"""
+    out = []
+    for feat in _features(doc):
+        if len(out) >= limit:
+            break
+        fname = _feature_name(feat)
+        try:
+            dd = feat.GetFirstDisplayDimension()
+        except Exception:  # noqa: BLE001
+            continue
+        guard = 0
+        while dd is not None and len(out) < limit and guard < 200:
+            guard += 1
+            try:
+                dim = dd.GetDimension2(0)
+            except Exception:  # noqa: BLE001
+                dim = None
+            if dim is not None:
+                try:
+                    out.append({
+                        "name": str(dim.FullName),
+                        "valueMm": float(dim.SystemValue) * 1000.0,
+                        "feature": fname,
+                    })
+                except Exception as exc:  # noqa: BLE001
+                    log("读尺寸失败（%s）: %s" % (fname, exc))
+            try:
+                dd = dd.GetNext3()
+            except Exception:  # noqa: BLE001
+                dd = None
+    return out
+
+
+def _equations(doc):
+    out = []
+    try:
+        mgr = doc.GetEquationMgr()
+    except Exception as exc:  # noqa: BLE001
+        return out, "取方程式管理器失败: %s" % exc
+    if mgr is None:
+        return out, None
+    try:
+        count = int(mgr.GetCount())
+    except Exception as exc:  # noqa: BLE001
+        return out, "读方程式条数失败: %s" % exc
+    for index in range(count):
+        try:
+            out.append({"index": index, "text": str(mgr.Equation(index))})
+        except Exception:  # noqa: BLE001
+            try:
+                out.append({"index": index, "text": str(mgr.get_Equation(index))})
+            except Exception:  # noqa: BLE001
+                out.append({"index": index, "text": "(读不出来)"})
+    return out, None
+
+
+def _configurations(doc):
+    names = []
+    try:
+        raw = doc.GetConfigurationNames()
+        names = [str(n) for n in raw] if raw else []
+    except Exception as exc:  # noqa: BLE001
+        log("GetConfigurationNames 失败: %s" % exc)
+    active = ""
+    try:
+        active = str(doc.GetActiveConfiguration().Name or "")
+    except Exception:  # noqa: BLE001
+        pass
+    return names, active
+
+
+def _rebuild_errors(doc):
+    try:
+        return int(doc.Extension.GetWhatsWrongCount())
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _resolve_scope(scope, configurations):
+    """把 current / all / 具体配置名 转成 SetSystemValue3 的三个参数。"""
+    raw = str(scope or "current").strip()
+    if raw in ("", "current"):
+        return SET_THIS, None
+    if raw == "all":
+        return SET_ALL, None
+    if raw not in configurations:
+        raise sw_com.SwError(
+            "BAD_REQUEST：scope=%s 既不是 current/all，也不是已有配置（现有：%s）"
+            % (raw, ", ".join(configurations) or "无")
+        )
+    try:
+        import pythoncom
+        from win32com.client import VARIANT
+        arr = VARIANT(pythoncom.VT_ARRAY | pythoncom.VT_BSTR, [raw])
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：构造配置数组失败（%s）" % exc)
+    return SET_SPECIFIC, arr
+
+
+# ------------------------------------------------------------ 五个操作
+
+def param_list(args):
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    limit = int(args.get("limit") or 200)
+    configs, active = _configurations(doc)
+    equations, eq_error = _equations(doc)
+    data = {
+        "ok": True,
+        "doc": sw_com.doc_title(doc),
+        "configurations": configs,
+        "activeConfiguration": active,
+        "equations": equations,
+        "dimensions": _collect_dimensions(doc, limit),
+    }
+    if eq_error:
+        data["error"] = eq_error
+    return data
+
+
+def param_set(args):
+    """批量改尺寸。写完立刻回读，目标是"读回来的值等于你要的值"。"""
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    values = args.get("values") or []
+    if not values:
+        raise sw_com.SwError("BAD_REQUEST：values 不能为空")
+
+    configs, _active = _configurations(doc)
+    which, config_names = _resolve_scope(args.get("scope"), configs)
+
+    results = []
+    changed = 0
+    for item in values:
+        name = str(item.get("name") or "").strip()
+        try:
+            target_mm = float(item.get("value"))
+        except Exception:  # noqa: BLE001
+            results.append({"name": name, "ok": False, "error": "value 不是数字"})
+            continue
+        if not name:
+            results.append({"name": "", "ok": False, "error": "缺 name"})
+            continue
+
+        try:
+            dim = doc.Parameter(name)
+        except Exception as exc:  # noqa: BLE001
+            results.append({"name": name, "ok": False, "error": "取尺寸失败: %s" % exc})
+            continue
+        if dim is None:
+            results.append({"name": name, "ok": False, "error": "没有这个尺寸，先用 sw_param_list 查名字"})
+            continue
+
+        try:
+            before_mm = float(dim.SystemValue) * 1000.0
+        except Exception:  # noqa: BLE001
+            before_mm = float("nan")
+
+        try:
+            if config_names is None:
+                dim.SetSystemValue3(target_mm / 1000.0, which, None)
+            else:
+                dim.SetSystemValue3(target_mm / 1000.0, which, config_names)
+        except Exception as exc:  # noqa: BLE001
+            results.append({"name": name, "ok": False, "error": "写入失败: %s" % exc})
+            continue
+
+        # 回读：这是唯一能证明改成功的东西
+        try:
+            after_mm = float(dim.SystemValue) * 1000.0
+        except Exception:  # noqa: BLE001
+            after_mm = float("nan")
+
+        ok = abs(after_mm - target_mm) <= max(1e-4, abs(target_mm) * 1e-6)
+        if ok:
+            changed += 1
+        results.append({
+            "name": name,
+            "ok": ok,
+            "beforeMm": before_mm,
+            "afterMm": after_mm,
+            "targetMm": target_mm,
+            "error": None if ok else "写进去 %s，读回来 %s，对不上" % (target_mm, after_mm),
+        })
+
+    try:
+        doc.EditRebuild3()
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {
+        "ok": True,
+        "changed": changed,
+        "scope": str(args.get("scope") or "current"),
+        "results": results,
+        "rebuildErrors": _rebuild_errors(doc),
+    }
+
+
+def param_config(args):
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    action = str(_need(args, "action")).strip().lower()
+    configs, active = _configurations(doc)
+
+    if action == "list":
+        return {"ok": True, "action": "list", "configurations": configs, "active": active}
+
+    name = str(args.get("name") or "").strip()
+    if not name:
+        raise sw_com.SwError("BAD_REQUEST：%s 必须给 name" % action)
+
+    if action == "activate":
+        if name not in configs:
+            raise sw_com.SwError(
+                "BAD_REQUEST：没有配置 %s（现有：%s）" % (name, ", ".join(configs) or "无")
+            )
+        ok = bool(doc.ShowConfiguration2(name))
+        if not ok:
+            raise sw_com.SwError("CONFIG_FAILED：切到 %s 失败" % name)
+        _, now = _configurations(doc)
+        return {"ok": True, "action": "activate", "active": now}
+
+    if action == "add":
+        if name in configs:
+            raise sw_com.SwError("BAD_REQUEST：配置 %s 已经存在" % name)
+        doc.AddConfiguration3(name, str(args.get("comment") or ""), "", 0)
+        configs, active = _configurations(doc)
+        if name not in configs:
+            raise sw_com.SwError("CONFIG_FAILED：新建 %s 没生效" % name)
+        return {"ok": True, "action": "add", "active": active, "configurations": configs}
+
+    raise sw_com.SwError("BAD_REQUEST：action 只支持 list / activate / add，收到 %s" % action)
+
+
+def param_equation(args):
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    action = str(_need(args, "action")).strip().lower()
+
+    if action == "list":
+        equations, error = _equations(doc)
+        data = {"ok": True, "action": "list", "equations": equations}
+        if error:
+            data["message"] = error
+        return data
+
+    mgr = doc.GetEquationMgr()
+    if mgr is None:
+        raise sw_com.SwError("NO_EQUATION_MGR：这个文档没有方程式管理器")
+
+    if action == "add":
+        equation = str(args.get("equation") or "").strip()
+        if not equation:
+            raise sw_com.SwError("BAD_REQUEST：add 必须给 equation")
+        # Add2(Index, Equation, Solve)：Index 传 -1 表示追加到末尾
+        code = mgr.Add2(-1, equation, True)
+        if int(code) < 0:
+            raise sw_com.SwError("EQUATION_FAILED：方程式被拒（返回 %s），检查语法" % code)
+        mgr.EvaluateAll()
+        return {"ok": True, "action": "add", "message": "已追加方程式: %s" % equation}
+
+    if action == "delete":
+        index = args.get("index")
+        if index is None:
+            raise sw_com.SwError("BAD_REQUEST：delete 必须给 index")
+        count = int(mgr.GetCount())
+        index = int(index)
+        if index < 0 or index >= count:
+            raise sw_com.SwError("BAD_REQUEST：index %s 超出范围（0~%s）" % (index, count - 1))
+        mgr.Delete(index)
+        mgr.EvaluateAll()
+        return {"ok": True, "action": "delete", "message": "已删除第 %s 条方程式" % index}
+
+    raise sw_com.SwError("BAD_REQUEST：action 只支持 list / add / delete，收到 %s" % action)
+
+
+def param_check(args):
+    """交付前自查：重建 + 欠定义草图 + 特征统计。"""
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+
+    try:
+        doc.EditRebuild3()
+    except Exception as exc:  # noqa: BLE001
+        log("EditRebuild3 失败: %s" % exc)
+
+    feature_count = 0
+    under = []
+    for feat in _features(doc):
+        feature_count += 1
+        try:
+            if str(feat.GetTypeName2()) != "Sketch":
+                continue
+        except Exception:  # noqa: BLE001
+            continue
+        name = _feature_name(feat)
+        try:
+            sketch = feat.GetSpecificFeature2()
+            status = int(sketch.GetConstrainedStatus())
+        except Exception as exc:  # noqa: BLE001
+            log("读草图 %s 约束状态失败: %s" % (name, exc))
+            continue
+        if status == UNDER_CONSTRAINED:
+            under.append(name)
+
+    data = {
+        "ok": True,
+        "doc": sw_com.doc_title(doc),
+        "featureCount": feature_count,
+        "rebuildErrors": _rebuild_errors(doc),
+        "underDefined": under,
+    }
+    if data["rebuildErrors"] is None:
+        data["notes"] = "重建错误数读不出来（API 返回空），重建本身已执行一次"
+    return data
+
+
+OPS = {
+    "param_list": param_list,
+    "param_set": param_set,
+    "param_config": param_config,
+    "param_equation": param_equation,
+    "param_check": param_check,
+}
