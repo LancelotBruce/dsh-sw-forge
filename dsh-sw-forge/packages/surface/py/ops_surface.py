@@ -86,15 +86,29 @@ def _select_first(ext, name, kinds, mark, append=False, doc=None):
 
 
 def _sheet_bodies(doc):
-    """零件里所有可见的曲面体。"""
+    """零件里的曲面体。GetBodies2 拿不到时（本机 pywin32 动态分发返回 None），
+    退到特征树枚举曲面特征：RefSurface 等的名字与它生成的曲面体一致，
+    下游按名字选体的路径不受影响。"""
     try:
         got = doc.GetBodies2(1, True)  # swSheetBody = 1
+        if got:
+            return list(got)
     except Exception as exc:  # noqa: BLE001
         log("GetBodies2 失败: %s" % exc)
-        return []
-    if not got:
-        return []
-    return list(got)
+    out = []
+    try:
+        feat = sw_com._value(doc, "FirstFeature")
+        while feat is not None:
+            try:
+                kind = str(sw_com._value(feat, "GetTypeName2") or "")
+            except Exception:  # noqa: BLE001
+                kind = ""
+            if "Surface" in kind:
+                out.append(feat)
+            feat = sw_com._value(feat, "GetNextFeature")
+    except Exception as exc:  # noqa: BLE001
+        log("曲面特征枚举失败: %s" % exc)
+    return out
 
 
 def _body_name(body):

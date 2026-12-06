@@ -5,7 +5,7 @@ SolidWorks 插件，给 DeepSeek Harness 用。**系列里的核心包**。
 四个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-dsh-sw-forge            文档与 IO      8 个工具   ← 本包，通道归它管
+dsh-sw-forge            文档与 IO      9 个工具   ← 本包，通道归它管
 dsh-sw-forge-surface    曲面           6 个工具
 dsh-sw-forge-mesh       网格与逆向     4 个工具
 dsh-sw-forge-param      参数与配置     5 个工具
@@ -16,22 +16,38 @@ dsh-sw-forge-param      参数与配置     5 个工具
 
 0.1.0 做的是**基础闭环**：从新建一个零件，到画出几何、核对尺寸、落盘、导出、截图。
 
-![status](https://img.shields.io/badge/version-0.1.1-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
+![status](https://img.shields.io/badge/version-0.2.0-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
 
 ---
 
-## 八个工具
+## 九个工具
 
 | 工具 | 用途 |
 | --- | --- |
 | `sw_forge_status` | 桥、SolidWorks、当前文档，开工前必查 |
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
-| `sw_forge_open` | 打开已有文件，默认只读 |
+| `sw_forge_open` | 打开已有文件，默认只读；`lightweight: true` 装配子件轻化载入 |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用最多 60 步 |
 | `sw_forge_inspect` | 体积、面积、重心、包围盒、特征树 |
 | `sw_forge_save` | 原地保存，或给路径另存 |
 | `sw_forge_export` | STL / STEP / PDF，只写目标文件 |
 | `sw_forge_view` | 截图，SaveBMP，不需要窗口可见 |
+| `sw_gate_census` | 只读清点：文档总数、空壳、未保存、按类型分布、最近 op 耗时 |
+
+---
+
+## 文档预算守卫（"数零件"）
+
+agent 循环里反复调 `new`，SolidWorks 里会堆出一排"零件 1、零件 2……"空壳（实测 9 → 41）；
+`open` 装配又连带载入全部子件。守卫拦在 `new` / `open` 派发之前，无条件执行：
+
+- 三个口径：`total`（全部文档数）、`blanks`（未保存且零实体的空壳）、`unsaved`（有实体未保存）
+- `blanks ≥ 3` → `DOC_BUDGET_BLANK`；`total ≥ 25` → `DOC_BUDGET_TOTAL`。拒绝时消息里直接给
+  当前实际数、上限和怎么办；`force: true` 单次豁免
+- 阈值走环境变量：`SW_FORGE_DOC_BUDGET`（默认 25）、`SW_FORGE_BLANK_BUDGET`（默认 3）
+- 只拒绝、不自动回收：空壳的 `GetSaveFlag` 是 True，`CloseDoc` 会弹保存框把进程挂住，
+  在 `swDoNotPromptSaveDoc` 的安全回收验证通过之前，不引入会卡死的清理动作
+- 想看清现状用 `sw_gate_census`（只读，不阻断）
 
 ---
 
@@ -111,10 +127,11 @@ packages/core/
 │     ├─ status.js        sw_forge_status
 │     ├─ document.js      new / open / save
 │     ├─ build.js         build
-│     └─ inspect.js       inspect / export / view
+│     ├─ inspect.js       inspect / export / view
+│     └─ gate.js          sw_gate_census
 └─ py/
-   ├─ forge_server.py     主循环 + op 自动发现（扫 ops_*.py）
-   ├─ ops_doc.py          八个 op
+   ├─ forge_server.py     主循环 + op 自动发现（扫 ops_*.py）+ 文档预算守卫
+   ├─ ops_doc.py          九个 op
    └─ sw_com.py           COM 层（取自 dsh-sw-drawing，已验证）
 ```
 
@@ -189,6 +206,11 @@ npm install D:\DSH-MODELING\dsh-sw-forge\packages\core
 
 0.1.0 的 JS 侧和 Python 侧都过了一轮冒烟：24 个 JS 文件 `node --check`、6 个 Python 文件 `py_compile`、一行 JSON 往返、
 带上三个功能包的 `py/` 目录时 **23 个 op 全被自动发现**（8 + 6 + 4 + 5）。
+
+0.2.0 的守卫与清点：离线单测 21 项全过（假 SW 对象），真机拒绝路径也验证过——
+`new` / `open` 在文档超标时返回结构化错误（`DOC_BUDGET_BLANK` / `DOC_BUDGET_TOTAL`），
+不出弹窗、被拒后进程仍响应下一条请求。"连续 `new` 十次总数不超过 2"这类完整验收需要
+干净会话，真机当时正开着几十个文档（守卫按设计拒绝一切 new/open），留到清完会话再跑。
 
 **还没在真机 SolidWorks 2024 上跑过**——因为本轮改代码时 SW 没启动。八个工具里只有 `status` / `new` / `open` 在真机上通过（导出过一个真实的 `手机支架-底座.sldprt`）。`build` / `inspect` / `save` / `export` / `view` 的实机验证是下一步，验证顺序和判断标准见 `CHANGELOG.md`。
 

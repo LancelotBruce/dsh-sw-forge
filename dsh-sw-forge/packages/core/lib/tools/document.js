@@ -39,6 +39,10 @@ export function makeDocumentTools({ call }) {
             type: 'boolean',
             description: 'SolidWorks 没开着时是否由本工具启动它。默认 false——先自己开好再调。',
           },
+          force: {
+            type: 'boolean',
+            description: '跳过文档预算守卫，强制新建。默认 false——循环里反复 new 会被守卫拒绝。',
+          },
         },
         additionalProperties: false,
       },
@@ -46,10 +50,10 @@ export function makeDocumentTools({ call }) {
       timeoutMs: 150_000,
       async execute(args, exec) {
         try {
-          const d = await call('new', args, exec)
+          const d = await call('new', { ...args, force: args.force ?? false }, exec)
           return { text: `已新建${d.type}：${d.title}${d.untitled ? '（未命名，还没落盘）' : ''}` }
         } catch (error) {
-          return failure(error)
+          return guardFailure(error)
         }
       },
     }),
@@ -71,6 +75,15 @@ export function makeDocumentTools({ call }) {
             type: 'boolean',
             description: 'SolidWorks 没开着时是否启动它。默认 false。',
           },
+          lightweight: {
+            type: 'boolean',
+            description:
+              '装配体以轻化形式载入子件，不占独立文档窗口。默认 false——需要改子件尺寸时先还原轻化文档。',
+          },
+          force: {
+            type: 'boolean',
+            description: '跳过文档预算守卫（总数上限）。默认 false。',
+          },
         },
         required: ['path'],
         additionalProperties: false,
@@ -79,10 +92,12 @@ export function makeDocumentTools({ call }) {
       timeoutMs: 150_000,
       async execute(args, exec) {
         try {
-          const d = await call('open', args, exec)
-          return { text: `已打开${d.type}：${d.title}${d.readOnly ? '（只读）' : '（可编辑）'}\n${d.path}` }
+          const d = await call('open', { ...args, force: args.force ?? false }, exec)
+          return {
+            text: `已打开${d.type}：${d.title}${d.readOnly ? '（只读）' : '（可编辑）'}${d.lightweight ? '（轻化）' : ''}\n${d.path}`,
+          }
         } catch (error) {
-          return failure(error)
+          return guardFailure(error)
         }
       },
     }),
@@ -119,6 +134,18 @@ export function makeDocumentTools({ call }) {
       },
     }),
   ]
+}
+
+/**
+ * 文档预算守卫的拒绝消息：错误码能直接看出是"空壳超限"还是"总数超限"。
+ * 其余错误原样透传。
+ */
+function guardFailure(error) {
+  const code = error?.code
+  if (code === 'DOC_BUDGET_BLANK' || code === 'DOC_BUDGET_TOTAL') {
+    return { text: `文档预算守卫：${error.message ?? String(error)}` }
+  }
+  return failure(error)
 }
 
 function fmtBytes(n) {

@@ -661,8 +661,14 @@ def _draw_entities(sm, entities: list[dict[str, Any]]) -> dict[str, int]:
             a, b = _point(raw.get("from")), _point(raw.get("to"))
             sm.CreateCenterLine(*a, *b)
         elif kind == "rectangle":
+            # 四条 line 画同一个矩形。实测：top/right/front 三面都稳定建出
+            # 草图并能拉伸。注意：CreateCornerRectangle 直接调用（绕过 sketch()
+            # 的流程）在个别状态下能进特征树，但经 sketch() 的 corner 画法会
+            # 静默失败（草图无封闭轮廓），所以这里固定用 line 画法。
             a, b = _point(raw.get("corner")), _point(raw.get("opposite"))
-            sm.CreateCornerRectangle(*a, *b)
+            for p, q in ((a, (b[0], a[1], a[2])), ((b[0], a[1], a[2]), b),
+                        (b, (a[0], b[1], b[2])), ((a[0], b[1], b[2]), a)):
+                sm.CreateLine(*p, *q)
         elif kind == "circle":
             cx, cy, cz = _point(raw.get("center"))
             if raw.get("diameter") is not None:
@@ -723,8 +729,9 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
             f"COM_ERROR：草图没开始（基准面 {plane_name!r} 可能没选中）。"
             "SW 里如果有未完成的草图或正在等对话框，也会这样"
         )
+    projected = _project_entities(entities or [], plane_name)
     try:
-        counts = _draw_entities(sm, _project_entities(entities or [], plane_name))
+        counts = _draw_entities(sm, projected)
     except SwError:
         try:
             _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里

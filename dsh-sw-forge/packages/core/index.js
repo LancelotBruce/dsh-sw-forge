@@ -26,6 +26,7 @@ import { makeStatusTool } from './lib/tools/status.js'
 import { makeDocumentTools } from './lib/tools/document.js'
 import { makeBuildTool } from './lib/tools/build.js'
 import { makeInspectTool, makeDeliverTools } from './lib/tools/inspect.js'
+import { makeGateTools } from './lib/tools/gate.js'
 
 export const name = 'dsh-sw-forge'
 
@@ -54,6 +55,7 @@ const GUIDE = [
   '建模完必须看 sw_forge_inspect 的体积和包围盒，和你要的尺寸对一遍。对不上就是画错了，不要接着往下做。',
   '形状存疑就用 sw_forge_view 截图——体积一样但形状不一样是真实存在过的坑。',
   'sw_forge_save 不给 path 是原地保存（文档必须已有名字）；给 path 是另存。sw_forge_export 只写目标文件，不动源文件。',
+  '文档预算守卫：sw_forge_new 和 sw_forge_open 会数当前打开的文档——未保存空壳超过 3 个或总数超过 25 个就拒绝（阈值可用环境变量调）。拒绝时错误码区分 DOC_BUDGET_BLANK（空壳超限，先 build 或 save 当前件）和 DOC_BUDGET_TOTAL（总数超限，先关文档）；确实要放行传 force=true。sw_gate_census 只读清点现状，看不清就用它。',
   '曲面和网格都按「先选中再调用」工作：要传草图名或边/面的选择，不要指望工具自己猜你想选哪块。',
   '不要声称一个你没读回来的数值。',
 ].join('\n')
@@ -90,6 +92,7 @@ export async function apply(ctx, config) {
     makeBuildTool({ call }),
     makeInspectTool({ call }),
     ...makeDeliverTools({ call, ctx }),
+    ...makeGateTools({ call }),
   ]
 
   ctx.inject(['tools'], (toolCtx) => {

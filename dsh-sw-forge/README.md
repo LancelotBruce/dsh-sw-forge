@@ -3,11 +3,11 @@
 四个 SolidWorks 插件包，给 DeepSeek Harness 用。共用一条 Python 通道、一个 SolidWorks 实例。
 
 ```
-dsh-sw-forge            文档与 IO      8 个工具   sw_forge_*
+dsh-sw-forge            文档与 IO      9 个工具   sw_forge_* / sw_gate_*
 dsh-sw-forge-surface    曲面           6 个工具   sw_surf_*
 dsh-sw-forge-mesh       网格与逆向     4 个工具   sw_mesh_*
 dsh-sw-forge-param      参数与配置     5 个工具   sw_param_*
-                                       —— 合计 23 个
+                                       —— 合计 24 个
 ```
 
 第五个 `dsh-sw-forge-assembly`（装配）留了位置，暂不做——`@dshworks/dsh-solidworks` 在装配/干涉/BOM 上已经很完整，重复造没有收益。
@@ -108,11 +108,12 @@ dsh-sw-forge/
 │  ├─ dump-sw-api.ps1        反射导出 API 清单
 │  └─ check-syntax.mjs       全包语法自检
 └─ packages/
-   ├─ core/                  dsh-sw-forge            8 工具
+   ├─ core/                  dsh-sw-forge            9 工具
    │  ├─ lib/bridge-singleton.js   桥的单例 + op 目录收集
    │  ├─ lib/bridge.js             Node ↔ Python 一行 JSON
-   │  ├─ py/forge_server.py        主循环 + op 自动发现
-   │  ├─ py/ops_doc.py             八个 op
+   │  ├─ lib/tools/gate.js         sw_gate_census（只读清点）
+   │  ├─ py/forge_server.py        主循环 + op 自动发现 + 文档预算守卫
+   │  ├─ py/ops_doc.py             九个 op
    │  └─ py/sw_com.py              943 行 COM 层（含 34 条实机校准）
    ├─ surface/               dsh-sw-forge-surface    6 工具
    ├─ mesh/                  dsh-sw-forge-mesh       4 工具
@@ -129,12 +130,14 @@ dsh-sw-forge/
 
 | 包 | 版本 | 语法/链路 | 实机 |
 | --- | --- | --- | --- |
-| core | 0.1.1 | ✅ 23 op 全发现 | 8 个各跑一轮 |
+| core | 0.2.0 | ✅ 24 op 全发现 | 8 个各跑一轮；守卫离线单测过，真机拦截待验 |
 | surface | 0.1.1 | ✅ | 6 个各跑一轮 |
 | mesh | 0.1.1 | ✅ | 4 个各跑一轮 |
 | param | 0.1.1 | ✅ | 5 个各跑一轮 |
 
 0.1.1 在 SW2024 实机完成首轮联调，23 个工具各跑一轮，修了 7 类真机问题，逐条见各包 `CHANGELOG.md`。
+
+0.2.0 加了文档预算守卫（agent 循环里反复 `new` 堆空壳、装配连带载入子件的现象）和只读清点工具 `sw_gate_census`：守卫拦在 `new` / `open` 派发之前，空壳 ≥3 或总数 ≥25 拒绝（阈值走环境变量，`force=true` 单次豁免），只拒绝不自动回收。守卫本身还没在真机上拦截过，验收标准见 core 包 `CHANGELOG.md`。
 
 联调修复不等于全场景验收：边缘场景（多配置、复杂选择集、大装配上下文）仍需补测。核心包 `sw_com.py` 里那 34 条实机校准是这轮攒下来的，改动前先看注释。
 

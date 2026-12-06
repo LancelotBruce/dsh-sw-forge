@@ -26,7 +26,9 @@ import importlib.util
 import json
 import os
 import platform
+import re
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -39,7 +41,7 @@ os.environ.setdefault("SW_EXE", r"D:\solidworks2024\SOLIDWORKS\SLDWORKS.exe")
 
 import sw_com  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def log(text):
@@ -124,6 +126,121 @@ def _extension_save_as(doc, target):
 sys.modules.setdefault("sw_forge_runtime", sys.modules[__name__])
 
 
+# ------------------------------------------------------------ 文档预算守卫
+# 现象：agent 循环里反复调 new，SW 里堆出一排"零件N"空壳（实测 9→41）；
+# open 装配又连带载入全部子件（OpenDoc6 的正常语义）。两件事都会把
+# 文档数顶上去，而循环中的 agent 不会主动自查——所以守卫放在 op 派发
+# 之前，无条件执行，只拦 new / open 两个会加文档的 op。
+#
+# 口径（详见 docs 里的设计方案）：
+#   total   当前打开的全部文档数（含装配连带子件）
+#   blanks  未保存且零实体的空壳数——最关键的指标，≥3 基本断定在空转
+#   unsaved 有实体但未保存
+#
+# 判定两档，不做"警告放行"：blanks / total 任一越线即拒绝，返回结构化
+# 错误（当前实际数、上限、怎么办）。逃生口只有 args.force 单次豁免。
+# 只拒绝、不动手：不自动关文档——空壳的 GetSaveFlag 是 True，CloseDoc
+# 会弹保存框把 Python 进程挂住（swDoNotPromptSaveDoc 的安全回收未验证前
+# 不引入这种会卡死的动作）。
+
+LAST_OP = {"op": None, "duration_ms": None}
+
+DOC_BUDGET_ENV = {"total": "SW_FORGE_DOC_BUDGET", "blank": "SW_FORGE_BLANK_BUDGET"}
+DOC_BUDGET_DEFAULTS = {"total": 25, "blank": 3}
+
+
+def _env_budget(key):
+    """阈值走环境变量，不写死。读失败或 ≤0 时退回默认值。"""
+    raw = os.environ.get(DOC_BUDGET_ENV[key], "")
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return DOC_BUDGET_DEFAULTS[key]
+    return value if value > 0 else DOC_BUDGET_DEFAULTS[key]
+
+
+def _doc_solid_count(doc):
+    """实体数。拿不到时返回 -1，调用方按"不是空壳"处理（保守口径）。"""
+    for call in (lambda: doc.GetBodies2(0, False),
+                 lambda: doc.Extension.GetBodies2(0, False)):
+        try:
+            r = call()
+            return 0 if r is None else len(list(r))
+        except Exception:  # noqa: BLE001
+            continue
+    return -1
+
+
+def _creation_index(title):
+    """从标题尾巴取创建序号（"零件 3" → 3）。取不到返回 None。"""
+    m = re.search(r"(\d+)\s*$", title or "")
+    return int(m.group(1)) if m else None
+
+
+def _doc_census(sw):
+    """只读清点：三个口径 + 空壳清单 + 类型分布。不改任何状态。"""
+    docs = sw_com.open_documents(sw)
+    blanks, unsaved, by_type = [], [], {}
+    for doc in docs:
+        title = sw_com.doc_title(doc)
+        path = sw_com.doc_path(doc)
+        dtype = sw_com.DOC_TYPE_NAMES.get(sw_com._doc_type(doc), "未知")
+        by_type[dtype] = by_type.get(dtype, 0) + 1
+        solids = _doc_solid_count(doc)
+        if not path:
+            if solids == 0:
+                blanks.append({"title": title, "index": _creation_index(title), "type": dtype})
+            elif solids > 0:
+                unsaved.append({"title": title, "type": dtype})
+    return {
+        "total": len(docs),
+        "blanks": len(blanks),
+        "unsaved": len(unsaved),
+        "byType": by_type,
+        "blankDocs": blanks,
+        "unsavedDocs": unsaved,
+    }
+
+
+def _guard_new(args):
+    """new 派发前的预算检查：空壳上限 + 总数上限。"""
+    sw = _sw(args)
+    census = _doc_census(sw)
+
+    blank_limit = _env_budget("blank")
+    if census["blanks"] >= blank_limit:
+        raise sw_com.SwError(
+            "DOC_BUDGET_BLANK：未保存空壳已 %d 个（上限 %d），当前共打开 %d 个文档。"
+            "先 build 或 save 当前件，或关掉不用的文档；确实要再建一个，传 force=true。"
+            % (census["blanks"], blank_limit, census["total"])
+        )
+
+    total_limit = _env_budget("total")
+    if census["total"] >= total_limit:
+        raise sw_com.SwError(
+            "DOC_BUDGET_TOTAL：打开的文档已有 %d 个（上限 %d）。"
+            "先关掉不用的文档再新建；确实要再建一个，传 force=true。"
+            % (census["total"], total_limit)
+        )
+
+
+def _guard_open(args):
+    """open 派发前的预算检查：只查总数，按"打开前总数 + 1"估算。
+
+    不按装配子件数估算——那不可控；真要省窗口由调用方显式传 lightweight。
+    """
+    sw = _sw(args)
+    census = _doc_census(sw)
+
+    total_limit = _env_budget("total")
+    if census["total"] >= total_limit:
+        raise sw_com.SwError(
+            "DOC_BUDGET_TOTAL：打开的文档已有 %d 个（上限 %d），再打开还会多占窗口"
+            "（装配体还会连带载入子件）。先关掉不用的文档；确实要打开，传 force=true。"
+            % (census["total"], total_limit)
+        )
+
+
 # ------------------------------------------------------------ 操作表发现
 
 def op_search_paths():
@@ -203,7 +320,17 @@ def main():
             reply = {"id": req_id, "ok": False, "code": "UNKNOWN_OP",
                      "message": "没有这个操作：%s（可用：%s）" % (op, ", ".join(sorted(ops)))}
         else:
+            # 文档预算守卫：放在派发之前，无条件执行。循环中的 agent 不会
+            # 主动调检查工具，所以不能做成"等人来调"的 op。force=true 单次豁免。
+            # 必须在 try 里：守卫的 SwError 也要转成结构化错误回包，
+            # 否则进程直接被炸穿（真机实测过）。
+            started = time.perf_counter()
             try:
+                if op in ("new", "open") and not bool(args.get("force", False)):
+                    if op == "new":
+                        _guard_new(args)
+                    else:
+                        _guard_open(args)
                 reply = {"id": req_id, "ok": True, "data": handler(args)}
             except sw_com.SwError as exc:
                 # SwError 的消息自带 "CODE：说明" 前缀，拆开透传
@@ -214,6 +341,8 @@ def main():
                 log(traceback.format_exc())
                 reply = {"id": req_id, "ok": False, "code": "PY_ERROR",
                          "message": "%s: %s" % (type(exc).__name__, exc)}
+            LAST_OP["op"] = op
+            LAST_OP["duration_ms"] = int((time.perf_counter() - started) * 1000)
 
         sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
         sys.stdout.flush()

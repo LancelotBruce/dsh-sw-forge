@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """
-文档与 IO：核心包的八个 op。
+文档与 IO：核心包的九个 op。
 
   status   看 SW 在不在、当前文档是谁
   new      新建零件 / 装配 / 工程图
   open     打开已有文件
+  census   只读清点：文档数、空壳、未保存、按类型分布（守卫的现状面板）
   build    草图 + 拉伸 + 切除（一次调用多步）
   inspect  质量属性、包围盒、特征树
   save     保存（已命名文档原地存；给路径就另存）
@@ -22,7 +23,8 @@ import os
 import platform
 
 import sw_com
-from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, _extension_save_as, log
+from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, _extension_save_as, _doc_census, log
+import sw_forge_runtime
 
 OPS = {}
 
@@ -53,10 +55,46 @@ def status(args):
     return data
 
 
+def _solid_count(doc):
+    """实体数。拿不到时返回 -1，调用方按"不是空壳"处理。"""
+    for call in (lambda: doc.GetBodies2(0, False),
+                 lambda: doc.Extension.GetBodies2(0, False)):
+        try:
+            r = call()
+            return 0 if r is None else len(list(r))
+        except Exception:  # noqa: BLE001
+            continue
+    return -1
+
+
 @op
 def new(args):
     sw = _sw(args)
     kind = str(args.get("type") or "part").strip().lower()
+
+    # 护栏：agent 循环里反复调 new 会在 SW 里堆出一排"零件N"空壳，关都关不完。
+    # 当前文档若正是同类型、未保存、无实体的空壳，直接复用；要强制新建传 force=true。
+    if not bool(args.get("force", False)):
+        want = {"part": sw_com.SW_DOC_PART,
+                "assembly": sw_com.SW_DOC_ASSEMBLY,
+                "drawing": sw_com.SW_DOC_DRAWING}.get(kind)
+        cur = getattr(sw, "ActiveDoc", None)
+        if (want is not None and cur is not None
+                and not sw_com.doc_path(cur)
+                and sw_com._doc_type(cur) == want
+                and _solid_count(cur) == 0):
+            sw_com._clear_selection(cur)
+            return {
+                "ok": True,
+                "reused": True,
+                "kind": kind,
+                "title": sw_com.doc_title(cur),
+                "path": "",
+                "type": sw_com.DOC_TYPE_NAMES.get(want, "未知"),
+                "untitled": True,
+                "note": "复用当前空白文档；要强制再建一个传 force=true",
+            }
+
     return sw_com.new_document(sw, kind=kind, template=str(args.get("template") or ""))
 
 
@@ -75,8 +113,11 @@ def open(args):
 
     sw = _sw(args)
     readonly = bool(args.get("readOnly", True))
-    # swOpenDocOptions_Silent=1, _ReadOnly=2
+    lightweight = bool(args.get("lightweight", False))
+    # swOpenDocOptions_Silent=1, _ReadOnly=2, _LoadLightweight=32
     options = 1 | (2 if readonly else 0)
+    if lightweight:
+        options |= 32
     errs = sw_com._byref_int(0)
     warns = sw_com._byref_int(0)
     # OpenDoc6 的签名是 6 个参数：FileName, Type, Options, Configuration, Errors, Warnings。
@@ -94,7 +135,25 @@ def open(args):
         "title": sw_com.doc_title(doc),
         "type": sw_com.DOC_TYPE_NAMES.get(doc_type, "未知"),
         "readOnly": readonly,
+        "lightweight": lightweight,
     }
+
+
+@op
+def census(args):
+    """只读清点：文档预算守卫的现状面板。不出判定、不阻断。
+
+    返回三个口径（total / blanks / unsaved）、空壳清单（标题加创建序号）、
+    有实体未保存的清单、按类型分布，以及最近一次 op 的耗时——
+    看 agent 是在空转还是在正常批量生产，比看错误码直观。
+    """
+    sw = _sw(args)
+    data = _doc_census(sw)
+    data["lastOp"] = {
+        "op": sw_forge_runtime.LAST_OP["op"],
+        "durationMs": sw_forge_runtime.LAST_OP["duration_ms"],
+    }
+    return data
 
 
 @op
