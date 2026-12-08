@@ -109,7 +109,11 @@ export class PyBridge {
       }
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        reject(Object.assign(new Error(`${op} 超时（${timeoutMs} ms）`), { code: 'TIMEOUT' }))
+        // 只 reject 不杀进程的话，这个 op 还堵在 COM 里，Python 主循环不会再读
+        // stdin，后续请求全滞在管道里——桥等于永久报废，直到 DSH 重启。
+        // 所以超时即重置：杀进程，下一次 request 自动起新桥。
+        reject(Object.assign(new Error(`${op} 超时（${timeoutMs} ms），桥已重置`), { code: 'TIMEOUT' }))
+        this.close()
       }, timeoutMs)
 
       const onAbort = () => {
@@ -136,6 +140,14 @@ export class PyBridge {
   }
 
   close() {
+    // 先同步把在途请求全部拒掉，再杀进程——等 exit 事件回来才清理的话，
+    // 调用方会先吃到一次 TIMEOUT 才拿到结果，日志里难分辨。
+    const pend = [...this.pending.values()]
+    this.pending.clear()
+    for (const slot of pend) {
+      clearTimeout(slot.timer)
+      slot.reject(Object.assign(new Error('桥已重置（上一个请求超时或插件卸载）'), { code: 'BRIDGE_RESET' }))
+    }
     this.child?.kill()
     this.child = null
   }

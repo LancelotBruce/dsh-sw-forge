@@ -1,0 +1,523 @@
+﻿# -*- coding: utf-8 -*-
+"""
+录制 —— 把桥上的每一件事按发生顺序落成 JSONL，一个 run 一个文件。
+
+为什么要有它：
+  · 复盘只能靠回放。出了问题（体积不对、内存爆、文档堆成山）时，光看最后一个
+    错误码没用；要知道"从新建第一个零件到保存退出，中间每一步怎么来的"。
+  · 用户要的是**不用主动开录**。所以录制不挂在某个工具上，而是钉在 op 派发
+    点上：只要桥在干活，就一定在记。env `SW_FORGE_LOG=0` 才关。
+  · 粒度到特征：`build` 是一个 op，但它的 steps 里藏着草图/拉伸/切除，模型
+    真正"做了几步"是按 step 算的。所以 build 会被展开成一条 op + N 条 step，
+    step 上带 SW 回读到的特征名（草图1 / 拉伸1 …）。
+
+字段口径（一行一个 JSON）：
+  t     本地时间，精确到毫秒（人看）
+  run   run 标识（文件名里那串）
+  seq   本 run 内自增，跨文件不复用
+  kind  session / op / step / mark
+  op    op 名；step 行里是父 op
+  args  裁剪过的入参（大数组只留形状，不留坐标）
+  ok    true/false；只有 op 行有意义
+  ms    耗时
+  code  失败码（DOC_BUDGET_BLANK / SW_BUSY …）
+  doc   {title, path, dirty, solids}
+  mem   SolidWorks 进程内存 MB（只在里程碑 op 上读，别把每个 op 都拖慢）
+  res   回读摘要（体积/包围盒/新特征/落盘路径…）
+  note  mark 行的说明
+
+文件落哪：`$SW_FORGE_LOG_DIR`，默认 `D:\\DSH-MODELING\\work\\logs`。
+写盘策略：append + flush，每行一次；任何异常都吞掉——录制不该影响正事。
+"""
+
+import json
+import os
+import sys
+import time
+
+# 一个 run 的状态。桥重启 = 新 run；一个 run 就是一个 forge_server 进程的这辈子。
+RUN = {"id": "", "path": "", "seq": 0, "dir": "", "started": ""}
+
+# 读内存是跨进程查询，每个 op 都做会把 1 ms 的 op 拖成 20 ms。只在这些 op 上读。
+_MILESTONE = {"new", "open", "save", "close", "build", "inspect", "export", "view"}
+
+# 单文件上限，超了就换新文件（一个 run 太长时至少不会写到几百 MB）
+_MAX_BYTES = 6 * 1024 * 1024
+
+_OFF_VALUES = {"0", "off", "false", "no", "none"}
+
+
+def _stderr(text):
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def enabled() -> bool:
+    return str(os.environ.get("SW_FORGE_LOG", "")).strip().lower() not in _OFF_VALUES
+
+
+def log_dir() -> str:
+    raw = str(os.environ.get("SW_FORGE_LOG_DIR", "")).strip()
+    return os.path.abspath(os.path.expanduser(raw or r"D:\DSH-MODELING\work\logs"))
+
+
+def _open_run():
+    """开一个新的 run 文件。名字带时间戳和 pid：同一秒重启两次也不会撞。"""
+    folder = log_dir()
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError as exc:
+        _stderr("录制：建不了目录 %s（%s），本轮不记" % (folder, exc))
+        RUN["dir"] = ""
+        return False
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    run_id = "%s-%d" % (stamp, os.getpid())
+    path = os.path.join(folder, "run-%s.jsonl" % run_id)
+    RUN.update({"id": run_id, "path": path, "seq": 0, "dir": folder,
+                "started": _now()})
+    return True
+
+
+def ensure_run() -> bool:
+    if not enabled():
+        return False
+    if not RUN["path"]:
+        return _open_run()
+    try:
+        size = os.path.getsize(RUN["path"])
+    except OSError:
+        # 记录说开过、盘上没有（第一次写之前就是这样）：把它建出来就是了，
+        # 别误判成"超限换文件"——那会给一个刚出生的 run 加上 -b 后缀。
+        try:
+            os.makedirs(RUN["dir"] or log_dir(), exist_ok=True)
+        except OSError as exc:
+            _stderr("录制：建不了目录（%s）" % exc)
+            return False
+        return True
+    if size <= _MAX_BYTES:
+        return True
+    # 超限了，换文件接着记（seq 延续，run 标成 -b）
+    folder = RUN["dir"] or log_dir()
+    base = os.path.splitext(os.path.basename(RUN["path"]))[0]
+    RUN["path"] = os.path.join(folder, "%s-b%d.jsonl" % (base, int(time.time() % 100000)))
+    RUN["id"] = os.path.splitext(os.path.basename(RUN["path"]))[0]
+    return True
+
+
+def _now() -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S") + (".%03d" % int((time.time() % 1) * 1000))
+
+
+def _write(obj: dict):
+    if not ensure_run():
+        return
+    RUN["seq"] += 1
+    obj.setdefault("run", RUN["id"])
+    obj.setdefault("seq", RUN["seq"])
+    obj.setdefault("t", _now())
+    try:
+        with open(RUN["path"], "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(obj, ensure_ascii=False, default=str) + "\n")
+            handle.flush()
+    except Exception as exc:  # noqa: BLE001
+        _stderr("录制：写 %s 失败（%s）" % (RUN["path"], exc))
+
+
+# ------------------------------------------------------------ 入参裁剪
+_SCALARS = (bool, int, float, str)
+# 这些键里常是坐标数组，记下来会撑爆文件，也没人回放时看坐标
+_HEAVY = {"entities", "points", "contour", "loops", "positions", "matrix"}
+# 这些键是路径/文件名，截短了就没法复现
+_PATHY = {"path", "saveAs", "savedPath", "saved", "outDir", "doc", "template", "run"}
+
+
+def _clip(value, depth=0, key=""):
+    if isinstance(value, _SCALARS) or value is None:
+        if isinstance(value, str):
+            # 路径是回放时最要紧的线索，宽松一点；其余长文本截 120。
+            limit = 300 if key in _PATHY else 120
+            if len(value) > limit:
+                return value[:limit - 3] + "..."
+        return value
+    if depth >= 3:
+        return "…"
+    if isinstance(value, (list, tuple)):
+        if len(value) <= 6 and all(isinstance(v, _SCALARS) for v in value):
+            return list(value)
+        return {"n": len(value), "kinds": sorted({
+            str(v.get("type") or v.get("op") or type(v).__name__)
+            for v in value if isinstance(v, dict)
+        }) or None}
+    if isinstance(value, dict):
+        out = {}
+        for child_key, val in value.items():
+            if child_key in _HEAVY and isinstance(val, (list, tuple)):
+                out[child_key] = {"n": len(val)}
+                continue
+            out[child_key] = _clip(val, depth + 1, child_key)
+        return out
+    return str(value)
+
+
+def _brief_step(step: dict) -> dict:
+    """一步建模的关键信息：哪张草图、多深、什么形状。"""
+    if not isinstance(step, dict):
+        return {"raw": str(step)[:80]}
+    op = str(step.get("op", "")).strip().lower()
+    if op == "sketch":
+        ents = step.get("entities") or []
+        return {
+            "op": "sketch",
+            "on": str(step.get("on", "")),
+            "n": len(ents),
+            "shapes": sorted({str(e.get("type", "")) for e in ents if isinstance(e, dict)}),
+        }
+    return {
+        "op": op,
+        "sketch": str(step.get("sketch", "") or ""),
+        "depth": step.get("depth"),
+        "end": step.get("end"),
+        "reverse": bool(step.get("reverse", False)),
+        "draft": step.get("draft", step.get("draft_deg")),
+    }
+
+
+# ------------------------------------------------------------ 现场信息
+def _doc_facts():
+    """当前活动文档的三件事：叫啥、存没存、几个实体。取不到就空着。"""
+    try:
+        import sw_com
+        sw = sw_com.connect()
+        doc = sw_com.active_doc(sw)
+        if doc is None:
+            return {}
+        return {
+            "title": sw_com.doc_title(doc),
+            "path": sw_com.doc_path(doc),
+            "dirty": bool(sw_com.is_dirty(doc)),
+            "solids": _solids(doc),
+        }
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _solids(doc):
+    for call in (lambda: doc.GetBodies2(0, False),
+                 lambda: doc.Extension.GetBodies2(0, False)):
+        try:
+            result = call()
+            return 0 if result is None else len(list(result))
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _open_docs():
+    """还剩几个文档开着。关完那一刻 ActiveDoc 可能还指着刚关掉的那个，
+    所以 close 只记这个数，不记标题（标题会张冠李戴）。"""
+    try:
+        import sw_com
+        return len(list(sw_com.open_documents(sw_com.connect())))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _mem_mb():
+    try:
+        import sw_com
+        value = sw_com.sw_memory_mb()
+        return int(value) if value else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _brief_result(op, reply):
+    """回读摘要：把"这一步到底做成了什么"留下证据。"""
+    if not isinstance(reply, dict):
+        return None
+    data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+    out = {}
+    if op == "build":
+        vol = data.get("volumeMm3", data.get("volume_mm3"))
+        if vol is not None:
+            out["volume"] = round(float(vol), 1)
+        box = (data.get("bbox") or {})
+        size = box.get("size_mm") or box.get("size")
+        if size:
+            out["bbox"] = [round(float(v), 2) for v in size]
+        feats = data.get("newFeatures") or []
+        if feats:
+            out["features"] = list(feats)[:8]
+        if data.get("rolled_back"):
+            out["rolledBack"] = data.get("rolled_back")
+    elif op == "new":
+        out["title"] = data.get("doc") or data.get("title")
+    elif op in ("open", "save"):
+        out["path"] = data.get("path")
+        if data.get("bytes"):
+            out["bytes"] = data.get("bytes")
+    elif op == "close":
+        rows = data.get("closed")
+        if isinstance(rows, list) and rows:
+            titles = [str(r.get("title") or "") for r in rows if isinstance(r, dict)]
+            out["closed"] = [t for t in titles if t] or len(rows)
+            saved = [r.get("savedPath") for r in rows if isinstance(r, dict) and r.get("savedPath")]
+            if saved:
+                out["saved"] = saved[0] if len(saved) == 1 else saved
+        if data.get("note"):
+            out["note"] = data["note"]
+    elif op in ("inspect", "view"):
+        vol = data.get("volumeMm3", data.get("volume_mm3"))
+        if vol is not None:
+            out["volume"] = round(float(vol), 1)
+        if data.get("path"):
+            out["path"] = data.get("path")
+    return out or None
+
+
+# ------------------------------------------------------------ 对外
+def record_session(version: str, op_count: int, ops_dir: str):
+    """run 的头一行：谁、什么时候、加载了多少 op。"""
+    _write({
+        "kind": "session",
+        "python": sys.version.split()[0],
+        "version": version,
+        "ops": op_count,
+        "opsDir": ops_dir,
+        "pid": os.getpid(),
+        "cwd": os.getcwd(),
+    })
+
+
+def record_op(op: str, args: dict, reply: dict, started_perf: float):
+    """一次 op 派发结束就记一条；build 额外展开成 N 条 step。
+
+    时间由 started_perf 算，跟 op 自己的耗时口径一致（不含排队）。
+
+    例外：读流水账的两个 op 不记自己。journal 记一条会让自己越读越长，
+    README 就会变成"我读了 40 次"；journal_mark 的正文已经由 record_mark
+    写成 mark 行，再记一条 op 行等于同一件事占两行。
+    """
+    if op in ("journal", "journal_mark"):
+        return
+    try:
+        ms = int((time.perf_counter() - started_perf) * 1000)
+    except Exception:  # noqa: BLE001
+        ms = None
+
+    ok = bool(reply.get("ok"))
+    entry = {
+        "kind": "op",
+        "op": op,
+        "args": _clip(args or {}),
+        "ok": ok,
+        "ms": ms,
+        "code": reply.get("code") or "",
+        "res": _brief_result(op, reply),
+    }
+    if ok:
+        facts = _doc_facts()
+        if op == "close" and (entry["res"] or {}).get("closed"):
+            facts = {"open": _open_docs()}
+        entry["doc"] = facts
+        if op in _MILESTONE:
+            mem = _mem_mb()
+            if mem:
+                entry["mem"] = mem
+    else:
+        message = str(reply.get("message") or "")
+        entry["msg"] = message[:200]
+    _write(entry)
+
+    # build 展开：一步一行，带上 SW 回读到的特征名
+    if op == "build":
+        steps = (args or {}).get("steps") or []
+        created = []
+        data = reply.get("data") if isinstance(reply.get("data"), dict) else {}
+        if isinstance(data.get("created"), list):
+            created = data["created"]
+        for index, step in enumerate(steps, start=1):
+            brief = _brief_step(step)
+            name = ""
+            for item in created:
+                if isinstance(item, dict) and item.get("step") == index:
+                    name = str(item.get("name") or item.get("feature") or "")
+                    break
+            line = {
+                "kind": "step",
+                "op": "build",
+                "i": index,
+                "step": brief,
+                "feature": name,
+                # 只看"这一步有没有真的落到特征树"：整体 ok 但被原子回滚时，
+                # 这一步其实没留下东西，不能跟着报成功。
+                "ok": bool(name),
+            }
+            _write(line)
+
+
+def record_mark(note: str, extra: dict | None = None):
+    """人工标记。回放时能一眼看到"从这里开始做杯子"。"""
+    entry = {"kind": "mark", "note": str(note)[:200]}
+    facts = _doc_facts()
+    if facts:
+        entry["doc"] = facts
+    if extra:
+        entry["extra"] = _clip(extra)
+    _write(entry)
+    return {"ok": True, "run": RUN["id"], "seq": RUN["seq"], "path": RUN["path"]}
+
+
+def _read_lines(path: str) -> list:
+    records = []
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    records.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+    except OSError as exc:
+        raise IOException("读不了 %s（%s）" % (path, exc))
+    return records
+
+
+class IOException(Exception):
+    """录制文件的读取错误，和 SW 的错误区分开。"""
+
+
+def runs(limit: int = 10) -> list:
+    """列出最近的 run 文件（按修改时间倒序）。"""
+    folder = log_dir()
+    if not os.path.isdir(folder):
+        return []
+    items = []
+    for name in os.listdir(folder):
+        if not name.endswith(".jsonl"):
+            continue
+        path = os.path.join(folder, name)
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        items.append({
+            "run": name[len("run-"):-len(".jsonl")] if name.startswith("run-") else name,
+            "path": path,
+            "bytes": stat.st_size,
+            "mtime": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stat.st_mtime)),
+        })
+    items.sort(key=lambda item: item["mtime"], reverse=True)
+    return items[:max(1, int(limit or 10))]
+
+
+def pick_run(run: str = "") -> dict:
+    """按 run 标识（支持子串）挑一个文件；空则取最近的那个。"""
+    items = runs(50)
+    if not items:
+        raise IOException("还没有录制文件（%s 下面没有 run-*.jsonl）" % log_dir())
+    token = str(run or "").strip()
+    if not token:
+        return items[0]
+    for item in items:
+        if token in item["run"] or token in item["path"]:
+            return item
+    raise IOException("没有这个 run：%s（最近的是 %s）" % (token, items[0]["run"]))
+
+
+def read(run: str = "", tail: int = 0, since: int = 0, only: str = "") -> dict:
+    """读一个 run：默认全给，tail 只给最后 N 条，since 只给 seq > N 的。"""
+    item = pick_run(run)
+    records = _read_lines(item["path"])
+    if since:
+        records = [r for r in records if int(r.get("seq") or 0) > int(since)]
+    if only:
+        records = [r for r in records if str(r.get("op") or "") == only
+                   or str(r.get("kind") or "") == only]
+    if tail and tail > 0:
+        records = records[-int(tail):]
+    return {
+        "ok": True,
+        "run": item["run"],
+        "path": item["path"],
+        "bytes": item["bytes"],
+        "total": len(records),
+        "records": records,
+        "summary": summarize(_read_lines(item["path"])),
+        "runs": [{"run": r["run"], "mtime": r["mtime"], "bytes": r["bytes"]}
+                 for r in runs(5)],
+    }
+
+
+def summarize(records: list) -> dict:
+    """把流水账收成"段落"：每段从一个 new/open 起，到 close 或本 run 结束。
+
+    复盘最常问的就是"这一轮建了几个件、每个件做了几步、存哪了、关了没"。
+
+    段头只认 new/open。桥刚起来读 status、或者 agent 先 inspect 一下现有文档，
+    那些是"还没开始动手"，不该单独成一段（否则汇总里会冒出"体积 0 mm³、
+    仍开着"的假件）。真要在用户已打开的件上直接建模（没走 open），
+    由第一次 build/save/close 起段，段头会标成那个 op。
+    """
+    segments = []
+    current = None
+    # 没有 new/open 时，允许这些 op 起段（直接对着已开文档动工的路径）
+    _START_WITHOUT_NEW = {"build", "save", "close", "export", "mesh_import", "view"}
+
+    def _new_segment(start):
+        return {
+            "started": start.get("t"),
+            "startOp": start.get("op"),
+            "title": (start.get("doc") or {}).get("title", ""),
+            "ops": 0,
+            "steps": 0,
+            "errors": [],
+            "saved": None,
+            "closed": None,
+            "volume": None,
+            "memFirst": start.get("mem"),
+            "memLast": start.get("mem"),
+            "seqFirst": start.get("seq"),
+        }
+
+    for record in records:
+        kind = record.get("kind")
+        op = record.get("op")
+        if kind == "op" and op in ("new", "open"):
+            if current:
+                segments.append(current)
+            current = _new_segment(record)
+        if current is None:
+            if kind in ("op", "step") and (kind == "step" or op in _START_WITHOUT_NEW):
+                current = _new_segment(record)
+            else:
+                continue
+        if kind == "op":
+            current["ops"] += 1
+            if not record.get("ok"):
+                current["errors"].append("%s：%s" % (op, record.get("code") or "失败"))
+            res = record.get("res") or {}
+            if res.get("volume") is not None:
+                current["volume"] = res["volume"]
+            if res.get("path") and op == "save":
+                current["saved"] = res["path"]
+            if res.get("saved") and isinstance(res["saved"], str):
+                current["saved"] = res["saved"]
+            if op == "close" and record.get("ok"):
+                # closed 是关成功的标题列表；空列表表示"没东西可关"，不算关闭。
+                if res.get("closed"):
+                    current["closed"] = res["closed"]
+            if record.get("mem"):
+                current["memLast"] = record["mem"]
+            if record.get("doc") and record["doc"].get("title"):
+                current["title"] = record["doc"]["title"]
+        elif kind == "step":
+            current["steps"] += 1
+        current["seqLast"] = record.get("seq")
+    if current:
+        segments.append(current)
+    return {"segments": segments, "records": len(records)}

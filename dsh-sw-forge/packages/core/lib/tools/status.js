@@ -33,7 +33,26 @@ export function makeStatusTool({ call }) {
           if (typeof doc === 'string') lines.push(`当前文档: ${doc}`)
           else lines.push(`当前文档: ${doc.title ?? '?'}（${doc.type ?? '?'}）${doc.path ? ` ${doc.path}` : ''}`)
         }
+        // 文档账：只增不减是内存爆掉的主因（一个零件约 1.6 GB），
+        // 所以这行必须在每次开工第一眼就能看见，不能靠 agent 想起来调 census。
+        const count = Number(d.docCount ?? 0)
+        if (count > 0) {
+          const mine = Number(d.mine ?? 0)
+          const mem = typeof d.memoryMb === 'number' ? `，SolidWorks 占 ${d.memoryMb} MB` : ''
+          lines.push(`打开文档: ${count} 个（本插件建的 ${mine} 个）${mem}`)
+          for (const item of d.documents ?? []) {
+            const flags = [
+              item.mine ? `本插件${item.op ? `/${item.op}` : ''}` : '非本插件',
+              item.dirty ? '有未保存改动' : '',
+              item.path ? '' : '未落盘',
+              Number(item.solids) === 0 ? '无实体' : `${item.solids} 个实体`,
+            ].filter(Boolean)
+            lines.push(`  - ${item.title}（${item.type}）${flags.join('，')}`)
+          }
+          if (count >= 8) lines.push('文档偏多了：建完就 sw_forge_save 落盘再 sw_forge_close，不要攒着。')
+        }
         if (d.notes) lines.push(`备注: ${d.notes}`)
+        if (d.censusError) lines.push(`文档清点失败: ${d.censusError}`)
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)

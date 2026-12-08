@@ -1,4 +1,4 @@
-# 把 SolidWorks 2024 的 COM API 面全量导出，做成可查的地基。
+﻿# 把 SolidWorks 2024 的 COM API 面全量导出，做成可查的地基。
 #
 # 输出两份：
 #   docs\api-index.json       全部接口 + 全部方法签名（机读，一次导出长期用）
@@ -9,7 +9,7 @@
 
 param(
   [string]$RedistDir = 'D:\solidworks2024\SOLIDWORKS\api\redist',
-  [string]$OutDir    = 'D:\DSH-MODELING\dsh-sw-forge\docs'
+  [string]$OutDir    = 'D:\DSH-MODELING\repo\dsh-sw-forge\docs'
 )
 
 $ErrorActionPreference = 'Stop'

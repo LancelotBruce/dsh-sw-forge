@@ -5,7 +5,7 @@ SolidWorks 插件，给 DeepSeek Harness 用。**系列里的核心包**。
 四个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-dsh-sw-forge            文档与 IO      9 个工具   ← 本包，通道归它管
+dsh-sw-forge            文档与 IO     13 个工具   ← 本包，通道归它管
 dsh-sw-forge-surface    曲面           6 个工具
 dsh-sw-forge-mesh       网格与逆向     4 个工具
 dsh-sw-forge-param      参数与配置     5 个工具
@@ -16,23 +16,30 @@ dsh-sw-forge-param      参数与配置     5 个工具
 
 0.1.0 做的是**基础闭环**：从新建一个零件，到画出几何、核对尺寸、落盘、导出、截图。
 
-![status](https://img.shields.io/badge/version-0.2.0-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
+![status](https://img.shields.io/badge/version-0.1.2-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
 
 ---
 
-## 九个工具
+## 十二个工具
 
 | 工具 | 用途 |
 | --- | --- |
-| `sw_forge_status` | 桥、SolidWorks、当前文档，开工前必查 |
+| `sw_forge_status` | 桥、SolidWorks、当前文档与**已开文档清单**、SW 占用的内存，开工前必查 |
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
 | `sw_forge_open` | 打开已有文件，默认只读；`lightweight: true` 装配子件轻化载入 |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用最多 60 步 |
 | `sw_forge_inspect` | 体积、面积、重心、包围盒、特征树 |
 | `sw_forge_save` | 原地保存，或给路径另存 |
+| `sw_forge_close` | **先保存再关，回收内存**：只关本桥动过的，`all` / `untitled` / `save` / `force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF，只写目标文件 |
-| `sw_forge_view` | 截图，SaveBMP，不需要窗口可见 |
-| `sw_gate_census` | 只读清点：文档总数、空壳、未保存、按类型分布、最近 op 耗时 |
+| `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注 |
+| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线 / `view=summary` 分段汇总（几步、体积、存哪、关了没） |
+| `sw_forge_log_mark` | 往流水账里插一条人工标记，不动模型 |
+| `sw_gate_census` | 只读清点：文档总数、空壳、未保存、按类型分布、本桥建的、内存、最近 op 耗时 |
+
+**一个零件的完整流程是 `new → build → inspect → save → close`。** 不 close 就一直占着内存，
+一个零件约 1.6 GB。
+
 
 ---
 
@@ -42,12 +49,66 @@ agent 循环里反复调 `new`，SolidWorks 里会堆出一排"零件 1、零件
 `open` 装配又连带载入全部子件。守卫拦在 `new` / `open` 派发之前，无条件执行：
 
 - 三个口径：`total`（全部文档数）、`blanks`（未保存且零实体的空壳）、`unsaved`（有实体未保存）
-- `blanks ≥ 3` → `DOC_BUDGET_BLANK`；`total ≥ 25` → `DOC_BUDGET_TOTAL`。拒绝时消息里直接给
-  当前实际数、上限和怎么办；`force: true` 单次豁免
+- `blanks ≥ 3` → `DOC_BUDGET_BLANK`；`total ≥ 25` → `DOC_BUDGET_TOTAL`；连续 `new` 成功 ≥2 次
+  → `DOC_BUDGET_REPEAT_NEW`（第三档，0.3.0 补——两档拦不住"new+build 交替"模式：
+  每轮都 build 出实体，空壳档永不触发，总数又凑不到 25，10 分钟能堆出 12 个文档）。
+  `open` / `save` 成功即复位，`sw_forge_new` 的 `maxNewDocs` 可调（默认 2）
+- 拒绝时消息里直接给当前实际数、上限和怎么办；`force: true` 单次豁免
 - 阈值走环境变量：`SW_FORGE_DOC_BUDGET`（默认 25）、`SW_FORGE_BLANK_BUDGET`（默认 3）
-- 只拒绝、不自动回收：空壳的 `GetSaveFlag` 是 True，`CloseDoc` 会弹保存框把进程挂住，
-  在 `swDoNotPromptSaveDoc` 的安全回收验证通过之前，不引入会卡死的清理动作
+- **触线时先自动回收再判定**：`_reclaim()` 收掉归属簿里认得且未落盘的，收完低于上限就放行。
+  只收本桥建的东西——落盘的和用户手开的一律不碰
 - 想看清现状用 `sw_gate_census`（只读，不阻断）
+
+---
+
+## 关文档（内存回收）
+
+`sw_forge_close` 是 0.3.0 补的第 10 个工具。没有它之前，`save` 只给文档起了名、不释放内存，
+文档只增不减，一个零件约 1.6 GB，堆到 25 个硬顶就只能停工等人关。
+
+**0.3.0 里的 close 是"先保存、再关闭"。** 人的建模思路就是改完存、存了关；不存就关等于把刚做的活丢掉。
+三步走，任何一步失败就放弃关闭并报错：
+
+1. `GetSaveFlag()` 判有没有未保存改动
+2. 已命名 → `Save2(0)` 原地存；未命名 → `Extension.SaveAs` 存到 `saveAs` / `outDir`（带时间戳）
+3. 回读 `GetSaveFlag()` 确认已清，再 `CloseDoc(现读标题)`
+
+存不上就不关——文档留在打开状态，`failed[]` 里写明原因。守卫的自动回收（`_reclaim`）同理：
+有实体的先落盘再关，真正的空壳才直接清内存。
+
+三条实现约束，都是实测得出的：
+
+- **只能用 `ISldWorks.CloseDoc(title)`**。`IModelDoc2.Close()` 会打死 SLDWORKS 进程
+- **标题必须现读**。`SaveAs` 之后标题会变，拿旧标题调 `CloseDoc` 是静默空操作——
+  不报错，也不关，最难查的那种失败
+- **`swDoNotPromptSaveDoc` 在本机 SW2024 不存在**。`swUserPreferenceToggle_e`(771) +
+  `swUserPreferenceIntegerValue_e`(611) + `swUserPreferenceDoubleValue_e`(217) 逐项扫过，
+  全无此项；`swconst.tlb` 里搜 DoNotPrompt / NoPrompt 也只命中三项无关项。
+  所以"临时关掉弹框开关"这条路不通，只能自己先把内容存好
+
+安全性靠**归属簿**而不是靠猜：`OWNED` 记录本桥 `new` / `open` / `save` / `build` 过的文档，
+有路径用 `normcase(abspath)` 做键，无路径用 `untitled:<标题>`，`SaveAs` 后键跟着迁移。
+不带参数时只关"本桥建的 + 未落盘"的；点名关别人的要 `force: true`，否则报 `NOT_MINE`。
+
+单次关闭 292 ~ 356 ms；回读内存要 `sleep 1.5`，SW 有 1~2 秒释放延迟。实测一次回收 235 MB。
+
+
+---
+
+## 流水账（不用手动开录）
+
+桥上的每一个 op 都自动落一行 JSONL，**录制钉在派发点上，不挂在某个工具上**——agent 忘了开录也照样有账。
+
+```
+D:\DSH-MODELING\work\logs\run-20261208-162023-32436.jsonl     # env SW_FORGE_LOG_DIR 可改
+```
+
+- 一行一个 JSON：`t / run / seq / kind(session|op|step|mark) / op / args / ok / ms / code / msg / doc / mem / res`
+- **`build` 展开成 1 条 op + N 条 step**：模型"做了几步"按 step 算，step 上带 SW 回读的特征名（`草图1` / `凸台-拉伸1`）
+- **被守卫拦下的请求也留痕**：`DOC_BUDGET_REPEAT_NEW` / `SW_BUSY` 同样占一行，"为什么被拦"本身就是复盘材料
+- 读回放：`sw_forge_log`（`view=timeline` 逐步 / `view=summary` 按段汇总），打标记：`sw_forge_log_mark`
+- 关掉录制：env `SW_FORGE_LOG=0`；读流水账的两个 op 不记自己，免得"我读了 40 次"
+
 
 ---
 
@@ -90,6 +151,10 @@ sw_forge_inspect()
 sw_forge_save({ "path": "D:\\DSH-MODELING\\assets\\示例板.sldprt" })
 sw_forge_export({ "path": "D:\\DSH-MODELING\\assets\\示例板.stl" })
 sw_forge_view({})
+
+// 6. 收尾——不 close 就一直占内存，一个零件约 1.6 GB
+//    这里已经 save 过了，close 只做关闭；没 save 过的会先自动存再关
+sw_forge_close({})
 ```
 
 每一步都会回读体积和包围盒。**体积对不上就是画错了**，别接着往下做——这是这套工具的主动设计，不是副作用。
@@ -124,14 +189,14 @@ packages/core/
 │  ├─ registry.js         工具注册表（defineTool）
 │  └─ tools/
 │     ├─ common.js        返回格式、错误口径、三验
-│     ├─ status.js        sw_forge_status
-│     ├─ document.js      new / open / save
+│     ├─ status.js        sw_forge_status（含文档面板与内存）
+│     ├─ document.js      new / open / save / close
 │     ├─ build.js         build
 │     ├─ inspect.js       inspect / export / view
 │     └─ gate.js          sw_gate_census
 └─ py/
-   ├─ forge_server.py     主循环 + op 自动发现（扫 ops_*.py）+ 文档预算守卫
-   ├─ ops_doc.py          九个 op
+   ├─ forge_server.py     主循环 + op 自动发现 + 文档预算守卫 + 归属簿 + _reclaim
+   ├─ ops_doc.py          十个 op
    └─ sw_com.py           COM 层（取自 dsh-sw-drawing，已验证）
 ```
 
@@ -182,6 +247,7 @@ pwsh -File .\scripts\dump-sw-api.ps1
 | 参数 / 配置 / 方程式 | ❌ | ❌ | | | | ✅ |
 | 装配 / 干涉 / BOM | ❌ | ✅ | 暂不做 | | | |
 | GB 图框、三视图 | ✅ | ❌ | ❌ | | | |
+| 关文档回收内存 | ❌ | ✅ | ✅ | | | |
 
 工具名前缀各不相同（`sw_` / `sw_forge_` / `sw_surf_` / `sw_mesh_` / `sw_param_`），四套可以同时装。
 
@@ -193,7 +259,7 @@ pwsh -File .\scripts\dump-sw-api.ps1
 
 ```powershell
 cd E:\DevTools\dsh\profiles\desktop
-npm install D:\DSH-MODELING\dsh-sw-forge\packages\core
+npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\core
 ```
 
 要曲面/网格/参数时再依次加装 `packages\surface`、`packages\mesh`、`packages\param`。
@@ -209,9 +275,16 @@ npm install D:\DSH-MODELING\dsh-sw-forge\packages\core
 
 0.2.0 的守卫与清点：离线单测 21 项全过（假 SW 对象），真机拒绝路径也验证过——
 `new` / `open` 在文档超标时返回结构化错误（`DOC_BUDGET_BLANK` / `DOC_BUDGET_TOTAL`），
-不出弹窗、被拒后进程仍响应下一条请求。"连续 `new` 十次总数不超过 2"这类完整验收需要
-干净会话，真机当时正开着几十个文档（守卫按设计拒绝一切 new/open），留到清完会话再跑。
+不出弹窗、被拒后进程仍响应下一条请求。
 
-**还没在真机 SolidWorks 2024 上跑过**——因为本轮改代码时 SW 没启动。八个工具里只有 `status` / `new` / `open` 在真机上通过（导出过一个真实的 `手机支架-底座.sldprt`）。`build` / `inspect` / `save` / `export` / `view` 的实机验证是下一步，验证顺序和判断标准见 `CHANGELOG.md`。
+0.3.0 补了两块：第三档 `DOC_BUDGET_REPEAT_NEW`（连续新建拦截）+ "改已有模型优先"引导层，
+以及**文档生命周期闭环**（`sw_forge_close` + 归属簿 `OWNED` + `_reclaim` 自动回收 +
+status/census 文档面板 + 内存口径）。起因见 `CHANGELOG.md` 抬头。
 
-在那之前，别把它装进生产 profile。
+真机验收：新建闭环走过一整轮——60×40×8 板体积 **19,200 mm³** 回读自洽，STEP / BMP / PDF
+生成，装配层级与 94 特征可读。生命周期闭环也走通了七步（见 `CHANGELOG.md` 的验证小节），
+含"关闭后内存 3102 → 2867 MB"的实测回收。
+
+**已装进 profile 并在跑**（`E:\DevTools\dsh\profiles\desktop`，`file:` 依赖指向本仓库）。
+注意：改 `lib/` 或 `index.js` 要重启 DSH 才生效，改 `py/` 只需重启 Python 端。
+

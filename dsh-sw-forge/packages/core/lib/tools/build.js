@@ -70,7 +70,9 @@ const STEP = {
     },
     sketch: {
       type: 'string',
-      description: 'extrude / cut 专用：用哪个草图，例如 "Sketch1"。省略时用刚画的、仍是选中态的那个草图。',
+      description:
+        'extrude / cut 专用：用哪个草图，省略时用刚画的那张（推荐省略）。' +
+        '非要写名字的话注意中文模板下草图叫「草图1」不是「Sketch1」——名字猜错会报 NO_ACTIVE_DOC。',
     },
     depth: { type: 'number', description: 'extrude / cut 的深度，mm。默认 10。' },
     end: {

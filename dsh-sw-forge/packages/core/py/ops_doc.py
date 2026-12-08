@@ -1,16 +1,17 @@
 # -*- coding: utf-8 -*-
 """
-文档与 IO：核心包的九个 op。
+文档与 IO：核心包的十个 op。
 
-  status   看 SW 在不在、当前文档是谁
+  status   看 SW 在不在、当前文档是谁、一共开着几个（含内存）
   new      新建零件 / 装配 / 工程图
   open     打开已有文件
+  close    先保存再关闭，回收内存（唯一会减文档数的 op）
   census   只读清点：文档数、空壳、未保存、按类型分布（守卫的现状面板）
   build    草图 + 拉伸 + 切除（一次调用多步）
   inspect  质量属性、包围盒、特征树
   save     保存（已命名文档原地存；给路径就另存）
   export   导出 STL / STEP / PDF
-  view     截图（SaveBMP，不用开着窗口）
+  view     看图：四个标准视角 + 体积/包围盒，拼成一张 PNG/JPG 看板（BMP 视觉模型不收）
 
 底层几何调用来自 sw_com.py——那是 dsh-sw-drawing 里已经跑通、踩平过坑的一层，
 原样拿过来用，不重写。
@@ -21,9 +22,14 @@
 
 import os
 import platform
+import time
 
 import sw_com
-from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, _extension_save_as, _doc_census, log
+import shot
+from sw_forge_runtime import (
+    _sw, _target_doc, _need, _abs_path, _extension_save_as, _doc_census, log,
+    OWNED, _own_add, _own_refresh, _own_mine,
+)
 import sw_forge_runtime
 
 OPS = {}
@@ -41,7 +47,12 @@ def op(cls=None):
 
 @op
 def status(args):
-    """链路 + SolidWorks 状态。"""
+    """链路 + SolidWorks 状态 + 文档面板。
+
+    0.3.0 起这里直接报文档数和明细：分析稿指出的核心问题是"agent 不知道
+    现在堆了几个文档"，而 census 要人主动去调。status 是每次开工第一个调的
+    工具，把账挂在这儿才有可能被看见。
+    """
     st = sw_com.get_status()
     data = {
         "bridge": "ok",
@@ -52,6 +63,18 @@ def status(args):
         data["document"] = st.document
     if st.error:
         data["notes"] = st.error
+
+    # SW 在跑就把文档账一起报上来；连不上时这一节不该让 status 整个失败
+    if st.running:
+        try:
+            sw = sw_com.connect()
+            census = _doc_census(sw)
+            data["documents"] = census["documents"]
+            data["docCount"] = census["total"]
+            data["mine"] = census["mine"]
+            data["memoryMb"] = census["memoryMb"]
+        except Exception as exc:  # noqa: BLE001
+            data["censusError"] = "%s: %s" % (type(exc).__name__, exc)
     return data
 
 
@@ -153,6 +176,224 @@ def open(args):
     }
 
 
+def _out_dir(args):
+    """自动落盘的目录：参数 > 环境变量 > 工作区 out/。"""
+    raw = str(args.get("outDir") or "").strip()
+    if not raw:
+        raw = os.environ.get("SW_FORGE_OUT_DIR", "").strip()
+    if not raw:
+        raw = r"D:\DSH-MODELING\work\out"
+    return _abs_path(raw)
+
+
+def _save_before_close(sw, doc, args):
+    """关闭前的保存。返回 {saved, savedPath, error}。
+
+    两种情形分开处理，因为 SW 的保存入口不一样：
+      已命名  → IModelDoc2.Save2(0) 原地存（静默，实测 297 ms，不弹框）
+      未命名  → 没有路径可写，必须走 Extension.SaveAs 指定目标
+
+    未命名文档的目标解析顺序：saveAs 参数 > outDir/标题.SLDPRT。
+    文件名会做一遍清洗（Windows 非法字符 → 下划线），并避开已存在的路径
+    （加 -1、-2 后缀），绝不静默覆盖别人的文件。
+    """
+    out = {"saved": False, "savedPath": "", "error": ""}
+    path = ""
+    try:
+        path = sw_com.doc_path(doc)
+    except Exception:  # noqa: BLE001
+        path = ""
+    try:
+        dirty = sw_com.is_dirty(doc)
+    except Exception:  # noqa: BLE001
+        dirty = True
+
+    if not dirty and path:
+        # 已经落盘且没有改动，没什么可存的
+        out["saved"] = True
+        out["savedPath"] = path
+        return out
+
+    if path:
+        result = sw_com.save_in_place(doc)
+        if not result["ok"]:
+            out["error"] = result["error"] or "Save2 失败"
+            return out
+        out["saved"] = True
+        out["savedPath"] = path
+        return out
+
+    # 未命名：必须给个路径
+    target = str(args.get("saveAs") or "").strip()
+    if not target:
+        try:
+            title = sw_com.doc_title(doc) or "未命名"
+        except Exception:  # noqa: BLE001
+            title = "未命名"
+        safe = _safe_stem(title)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        folder = _out_dir(args)
+        os.makedirs(folder, exist_ok=True)
+        target = os.path.join(folder, "%s-%s.SLDPRT" % (safe, stamp))
+    else:
+        target = _abs_path(target)
+        if not target.lower().endswith((".sldprt", ".sldasm", ".slddrw")):
+            target = target + ".SLDPRT"
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+
+    if os.path.exists(target):
+        out["error"] = "FILE_EXISTS：%s 已存在，未覆盖" % target
+        return out
+
+    result = _extension_save_as(doc, target)
+    if not result["ok"]:
+        out["error"] = "另存失败 %s（错误 %s / 警告 %s）" % (
+            target, result.get("errors"), result.get("warnings"))
+        return out
+    # 回读：SaveAs 成功但脏标记没清的情况要当失败
+    try:
+        if sw_com.is_dirty(doc):
+            out["error"] = "另存报成功但文档仍有未保存改动"
+            return out
+    except Exception:  # noqa: BLE001
+        pass
+    out["saved"] = True
+    out["savedPath"] = target
+    return out
+
+
+def _safe_stem(title: str) -> str:
+    """把文档标题洗成合法文件名（Windows 保留字符换成下划线）。"""
+    bad = '<>:"/\\|?*'
+    cleaned = "".join("_" if c in bad else c for c in str(title)).strip(" .")
+    return cleaned or "未命名"
+
+
+@op
+def close(args):
+    """先保存、再关闭。关掉文档把内存还回去——唯一会减文档数的 op。
+
+    默认姿势（0.3.1 起）：**有未保存改动就先存盘，存成功才关**。
+    人的建模习惯就是这样：改完→存→关。不存就关等于丢掉刚做的活。
+
+    三步，任何一步失败就放弃关闭并报错（绝不"存不上也照关"）：
+      1. dirty 判定（GetSaveFlag）
+      2. 有路径 → Save2(0) 原地存；没路径（新建未命名）→ 需要路径另存
+      3. 回读确认 GetSaveFlag 已转 False，再 CloseDoc
+
+    参数：
+      doc      关哪一个（标题或路径）。不给就看 all / untitled。
+      all      true 则关掉归属簿里全部文档。
+      untitled 只关没落盘的（path 为空）——比 all 保守，腾内存最常用的那个。
+      save     默认 true：有改动先保存。false 则不存直接关（等于丢弃改动）。
+      saveAs   未命名文档的落盘路径。不传则自动存到 outDir。
+      outDir   自动落盘目录，默认 $SW_FORGE_OUT_DIR 或 D:\\DSH-MODELING\\work\\out。
+      force    关不是本桥建的文档时必须显式传 true。
+    """
+    sw = _sw(args)
+    _own_refresh(sw)
+
+    before_mb = sw_com.sw_memory_mb()
+    want_save = bool(args.get("save", True))
+    targets = []
+
+    if args.get("doc"):
+        want = str(args["doc"]).strip().lower()
+        for doc in sw_com.open_documents(sw):
+            title = sw_com.doc_title(doc)
+            path = sw_com.doc_path(doc)
+            if want in (title.lower(), path.lower()) or os.path.basename(path).lower() == want:
+                targets.append(doc)
+        if not targets:
+            raise sw_com.SwError("DOC_NOT_OPEN：没有打开名为 %r 的文档" % str(args["doc"]))
+        # 显式点名才允许关不是本桥建的（仍然 require force，避免手滑）
+        for doc in targets:
+            if not _own_mine(sw, doc) and not bool(args.get("force", False)):
+                raise sw_com.SwError(
+                    "NOT_MINE：%r 不是本桥新建/打开的文档，不能自动关。"
+                    "要关用户自己开的件，请让他手动关，或传 force=true 明确表示知道。"
+                    % sw_com.doc_title(doc)
+                )
+    else:
+        only_untitled = bool(args.get("untitled", not args.get("all", False)))
+        for doc in sw_com.open_documents(sw):
+            if not _own_mine(sw, doc):
+                continue
+            if only_untitled and sw_com.doc_path(doc):
+                continue
+            targets.append(doc)
+
+    if not targets:
+        return {
+            "ok": True,
+            "closed": [],
+            "skipped": 0,
+            "note": "没有需要关的文档（本桥当前没有%s文档）"
+                    % ("未命名的" if not args.get("all") else ""),
+            "memoryMb": {"before": before_mb, "after": sw_com.sw_memory_mb()},
+        }
+
+    closed, failed = [], []
+    for doc in targets:
+        try:
+            title_hint = sw_com.doc_title(doc)
+        except Exception:  # noqa: BLE001
+            title_hint = ""
+
+        saved_info = {"saved": False, "savedPath": "", "error": ""}
+        if want_save:
+            saved_info = _save_before_close(sw, doc, args)
+            if not saved_info["saved"]:
+                # 存不上就不关：这是用户明确要的语义（保存了再关）。
+                failed.append({
+                    "title": title_hint,
+                    "error": "没保存，所以没关：%s" % (saved_info["error"] or "未知原因"),
+                })
+                continue
+
+        # 已经存过（脏标记为 False），关的时候不要再 SetSaveFlag 覆盖语义；
+        # 只有显式 save=false 才走丢弃路径。
+        discard = not want_save
+        result = sw_com.close_document(sw, doc, discard=discard)
+        if result["closed"]:
+            # 用关闭那一刻现读的标题核对，不能用缓存的
+            closed.append({
+                "title": result["title"],
+                "path": result["path"],
+                "dirty": result["dirty"],
+                "saved": saved_info["saved"],
+                "savedPath": saved_info["savedPath"],
+            })
+            key = "untitled:" + result["title"]
+            OWNED.pop(key, None)
+            if result["path"]:
+                OWNED.pop(os.path.normcase(os.path.abspath(result["path"])), None)
+        else:
+            failed.append({
+                "title": title_hint,
+                "error": result.get("error") or "未知原因",
+            })
+
+    # 核对：回读还开着的标题。SW 释放内存有 1~2 秒延迟，稍等再测。
+    time.sleep(1.5)
+    remaining = sw_com.open_titles(sw)
+    after_mb = sw_com.sw_memory_mb()
+    freed = None
+    if before_mb is not None and after_mb is not None:
+        freed = before_mb - after_mb
+
+    data = {
+        "ok": not failed,
+        "closed": closed,
+        "failed": failed,
+        "remaining": remaining,
+        "memoryMb": {"before": before_mb, "after": after_mb, "freed": freed},
+    }
+    if failed:
+        data["error"] = "有 %d 个文档没关掉（见 failed）" % len(failed)
+    return data
+
+
 @op
 def census(args):
     """只读清点：文档预算守卫的现状面板。不出判定、不阻断。
@@ -214,9 +455,11 @@ def save(args):
             raise sw_com.SwError(
                 "BAD_REQUEST：这是新建还没命名过的文档，必须给 path 才能保存"
             )
-        ok = bool(sw_com._value(doc, "Save2", int(args.get("options", 0))))
-        if not ok:
-            raise sw_com.SwError("SAVE_FAILED：SW 拒绝保存 %s" % current)
+        # Save2 返回的是错误码不是布尔：0 才是成功。用 bool() 判断会把成功
+        # 当成失败（0.3.0 的老 bug），这里走带回读的封装。
+        result = sw_com.save_in_place(doc)
+        if not result["ok"]:
+            raise sw_com.SwError("SAVE_FAILED：SW 拒绝保存 %s（%s）" % (current, result["error"]))
         return {"ok": True, "path": current, "bytes": os.path.getsize(current)}
 
     target = _abs_path(path)
@@ -258,23 +501,108 @@ def export(args):
 
 @op
 def view(args):
-    """
-    截图走 SaveBMP：不需要 SW 窗口可见，比抓屏稳，也不会把别的窗口截进来。
-    返回的是 Windows 侧本地路径，Node 那边负责往里拷。
+    """看图。
+
+    0.3.1 起不再是"随手截一张 BMP，方向看你屏幕当时停在哪"：
+      · 四个标准视角（iso / front / top / right）各切一次再截，方向确定；
+      · SaveBMP 出 BMP 后拼成一张 PNG/JPG —— 视觉模型只吃 png/jpeg/webp/gif，
+        BMP 会被直接拒，这是旧版看不了图的根因；
+      · 同一张图上写体积、表面积、包围盒，图里图外两套证据一起给。
+
+    仍然不抓窗口：SW 图形区是 OpenGL，PrintWindow 抓出来是黑的；抓屏要抢前台
+    而且会带进别人的窗口。特征树/工具栏那部分由 inspect 的 features 文本覆盖。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
-    path = _abs_path(_need(args, "path"))
-    width = int(args.get("width") or 1400)
-    height = int(args.get("height") or 900)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    if os.path.exists(path):
-        try:
-            os.remove(path)
-        except OSError as exc:
-            raise sw_com.SwError("FILE_LOCKED：截图目标删不掉 %s（%s）" % (path, exc))
 
-    ok = bool(sw_com._value(doc, "SaveBMP", path, width, height))
-    if not ok or not os.path.exists(path):
-        raise sw_com.SwError("VIEW_FAILED：SaveBMP 没写出图片（%s）" % path)
-    return {"ok": True, "path": path, "bytes": os.path.getsize(path), "width": width, "height": height}
+    # SW 里挂着对话框（文件打开框之类）时，切视角和 Zoomtofit 会被静默吞掉，
+    # SaveBMP 截出来是上一帧的残留——一张"看着像但其实不是当前模型"的图比没图
+    # 更坏，所以这里直接拒，而不是硬截。
+    try:
+        if bool(sw_com._value(sw, "CommandInProgress")):
+            raise sw_com.SwError(
+                "SW_BUSY：SolidWorks 正在等一个对话框或命令（CommandInProgress=true），"
+                "这时候视角和 Zoomtofit 都不生效。先让用户把手上的对话框关掉再看图。"
+            )
+    except sw_com.SwError:
+        raise
+    except Exception:  # noqa: BLE001
+        pass
+
+    facts = {}
+    try:
+        facts = sw_com.geometry_snapshot(doc)
+    except Exception as exc:  # noqa: BLE001
+        log("view 取几何数字失败: %s" % exc)
+
+    title = str(args.get("title") or "").strip()
+    if not title:
+        try:
+            p = sw_com.doc_path(doc)
+            title = "%s   %s" % (sw_com.doc_title(doc), p if p else "（未保存）")
+        except Exception:  # noqa: BLE001
+            title = ""
+
+    return shot.look(
+        doc,
+        out_path=str(args.get("path") or "").strip(),
+        views=args.get("views"),
+        total_w=args.get("width") or 1400,
+        cols=args.get("cols") or 2,
+        title=title,
+        facts=facts,
+        quality=args.get("quality") or 88,
+        keep_bmp=bool(args.get("keepBmp", False)),
+        annotate=bool(args.get("annotate", True)),
+    )
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-09 收口：hole / pattern / fillet / chamfer / shell 不再注册成 op。
+#   这五个在 feature 包有等价工具（sw_feat_hole / sw_feat_pattern /
+#   sw_feat_fillet / sw_feat_chamfer / sw_feat_shell，feature 0.4.0 已实机验收），
+#   而 core 这份从未进过 DSH 会话，两份都挂着只会让 op 表重复、模型不知该调哪个。
+#   实现仍留在 sw_com（hole/pattern/fillet/chamfer/shell），要复用把 @op 加回来即可。
+#   dimension 是 feature 包没有的，保留对外（唯一真缺的那个）。
+# ---------------------------------------------------------------------------
+
+
+@op
+def dimension(args):
+    """2.2 尺寸：AutoDimension2 基准线法标注 + 回读 + 净间距核对（可 annotate=false 纯读）。"""
+    doc = _target_doc(_sw(args), args)
+    seg_a = _need(args, "seg_a")
+    seg_b = _need(args, "seg_b")
+    expect = args.get("expect_mm")
+    return sw_com.dimension(
+        doc, seg_a, seg_b,
+        expect_mm=float(expect) if expect is not None else None,
+        annotate=bool(args.get("annotate", True)),
+    )
+
+
+@op
+def sketch_face(args):
+    """在实体面上画草图（0.5.0 新增，对应补齐清单 2.1）。
+
+    与 sw_forge_build 的 sketch 步骤不同：那个只能在 front/top/right 三个基准面上
+    画，这个能在任意实体面上画——孔位、筋位、回转面都靠它。
+
+    坐标转换用 ISketch.ModelToSketchTransform（16 double 行主序行向量），
+    实测与 feature 包 _to_sketch_space 同款数学；SW 草图 API 只收草图局部坐标，
+    不转换的话 top 面上 [x,0,z] 的点会全挤成一条线、草图被 SW 静默丢弃。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    point = args.get("face_point_mm")
+    normal = args.get("face_normal")
+    if point is not None:
+        sw_com._point(point)  # 只校验格式（_point 会换成米，这里要的是 mm 原值）
+    if normal is not None:
+        sw_com._point(normal)
+    return sw_com.sketch_on_face(
+        doc,
+        point_mm=point,
+        normal=normal,
+        entities=args.get("entities") or [],
+    )

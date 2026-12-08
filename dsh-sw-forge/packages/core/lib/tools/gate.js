@@ -43,8 +43,25 @@ export function makeGateTools({ call }) {
                 ? ' → ' + d.unsavedDocs.map((b) => b.title).join('、')
                 : ''),
           ]
+          if (typeof d.mine === 'number') {
+            lines.push(`本插件建的: ${d.mine}` + (d.mine > 0 ? '（可用 sw_forge_close 收掉）' : ''))
+          }
+          if (typeof d.memoryMb === 'number') lines.push(`SolidWorks 内存: ${d.memoryMb} MB`)
+          if (d.active) lines.push(`活动文档: ${d.active}`)
           if (d.lastOp?.op) {
             lines.push(`最近一次 op: ${d.lastOp.op}（${d.lastOp.durationMs} ms）`)
+          }
+          if (d.documents?.length) {
+            lines.push('明细:')
+            for (const item of d.documents) {
+              const flags = [
+                item.mine ? `本插件${item.op ? `/${item.op}` : ''}` : '非本插件',
+                item.dirty ? '有未保存改动' : '',
+                item.path ? '' : '未落盘',
+                Number(item.solids) === 0 ? '无实体' : `${item.solids} 个实体`,
+              ].filter(Boolean)
+              lines.push(`  - ${item.title}（${item.type}）${flags.join('，')}`)
+            }
           }
           return { text: lines.join('\n') }
         } catch (error) {

@@ -600,7 +600,15 @@ def feat_hole(args):
 
 def feat_edit(args):
     """编辑已有特征参数。args: feature 名，以及要改的键值对。
-    目前支持：radius（圆角半径 mm）、width（倒角宽度 mm）。
+    支持：radius（圆角半径 mm）、width（倒角宽度 mm）。
+
+    SW2024 实测（2026-12-08）：
+      - 坏路：feat.GetDefinition 的 DefaultRadius 直接赋值**不进模型**；
+        AccessSelections/ModifyDefinition 链里 set 后回读仍是旧值，且随后
+        doc.Rebuild() 报「未选中的参数」。旧实现就卡在这条路上，一直谎报成功。
+      - 正路：feat.Parameter("D1").SetSystemValue3(米, 1, None) -> EditRebuild3，
+        与 sw_param_set 同一条已验证通路。写后回读 SystemValue，对不上就报
+        EDIT_FAILED，**不谎报成功**。
     """
     doc = _target_doc(_sw(args), args)
     name = _need(args, "feature")
@@ -608,50 +616,87 @@ def feat_edit(args):
     if not feat:
         raise sw_com.SwError("NOT_FOUND：找不到特征 %s" % name)
 
-    changed = []
+    kind = ""
+    try:
+        kind = str(feat.GetTypeName).lower()
+    except Exception:  # noqa: BLE001
+        pass
+
+    # 只支持圆角 radius / 倒角 width，两者都映射到特征的 D1 尺寸。
+    pending = []  # (label, target_mm)
     if "radius" in args:
-        # 圆角特征：SetRadius? 本机圆角特征数据是 IFilletFeatureData2
-        try:
-            fd = feat.GetDefinition()
-        except Exception:  # noqa: BLE001
-            fd = None
-        if fd and hasattr(fd, "Radius"):
-            try:
-                fd.Radius = float(args["radius"]) * MM
-                changed.append("radius=%smm" % args["radius"])
-            except Exception as exc:  # noqa: BLE001
-                log("设圆角半径失败: %s" % exc)
-        if not changed:
-            raise sw_com.SwError("EDIT_FAILED：特征 %s 不支持改 radius" % name)
-
+        if "fillet" not in kind:
+            raise sw_com.SwError(
+                "EDIT_FAILED：特征 %s（%s）不是圆角，不能改 radius" % (name, kind or "?")
+            )
+        pending.append(("radius", float(args["radius"])))
     if "width" in args:
-        try:
-            fd = feat.GetDefinition()
-        except Exception:  # noqa: BLE001
-            fd = None
-        if fd and hasattr(fd, "Width"):
-            try:
-                fd.Width = float(args["width"]) * MM
-                changed.append("width=%smm" % args["width"])
-            except Exception as exc:  # noqa: BLE001
-                log("设倒角宽度失败: %s" % exc)
-        if not changed:
-            raise sw_com.SwError("EDIT_FAILED：特征 %s 不支持改 width" % name)
-
-    if not changed:
+        if "chamfer" not in kind:
+            raise sw_com.SwError(
+                "EDIT_FAILED：特征 %s（%s）不是倒角，不能改 width" % (name, kind or "?")
+            )
+        pending.append(("width", float(args["width"])))
+    if not pending:
         raise sw_com.SwError("BAD_REQUEST：没有可改的参数（支持 radius / width）")
 
+    # 先全部写入（不重建），记录写入前的旧值。
+    wrote = []
+    for label, target_mm in pending:
+        try:
+            dim = feat.Parameter("D1")
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：找不到特征 %s 的 D1 尺寸（%s）" % (name, exc)) from exc
+        if dim is None:
+            raise sw_com.SwError("EDIT_FAILED：找不到特征 %s 的 D1 尺寸" % name)
+        try:
+            before_mm = float(dim.SystemValue) * 1000.0
+        except Exception:  # noqa: BLE001
+            before_mm = float("nan")
+        try:
+            dim.SetSystemValue3(target_mm / 1000.0, 1, None)
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("EDIT_FAILED：写 %s=%smm 失败（%s）" % (label, target_mm, exc)) from exc
+        wrote.append((label, target_mm, before_mm))
+
+    # 统一重建一次（EditRebuild3 是实测可用的重建入口）。
     try:
-        doc.Rebuild()
+        sw_com._value(doc, "EditRebuild3")
     except Exception as exc:  # noqa: BLE001
-        log("Rebuild 失败: %s" % exc)
+        raise sw_com.SwError("EDIT_FAILED：重建失败（%s）" % exc) from exc
+
+    # 回读验证：写进去多少、读回来多少，对不上就报错，绝不谎报成功。
+    results = []
+    for label, target_mm, before_mm in wrote:
+        try:
+            after_mm = float(feat.Parameter("D1").SystemValue) * 1000.0
+        except Exception:  # noqa: BLE001
+            after_mm = float("nan")
+        ok = abs(after_mm - target_mm) <= max(1e-4, abs(target_mm) * 1e-6)
+        if not ok:
+            raise sw_com.SwError(
+                "EDIT_FAILED：%s 写进去 %smm，读回来 %smm，对不上"
+                % (label, target_mm, after_mm)
+            )
+        results.append({
+            "label": label, "dim": "D1", "beforeMm": before_mm,
+            "afterMm": after_mm, "targetMm": target_mm,
+        })
+
+    try:
+        errs = int(doc.Extension.GetWhatsWrongCount())
+    except Exception:  # noqa: BLE001
+        errs = None
 
     return {
         "ok": True,
         "op": "edit",
         "feature": name,
-        "changed": changed,
-        "message": "特征 %s 已改：%s" % (name, ", ".join(changed)),
+        "featureType": kind or "?",
+        "changed": ["%s=%smm" % (r["label"], r["afterMm"]) for r in results],
+        "results": results,
+        "rebuildErrors": errs,
+        "message": "特征 %s 已改：%s"
+                   % (name, ", ".join("%s=%smm" % (r["label"], r["afterMm"]) for r in results)),
     }
 
 

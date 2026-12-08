@@ -1,5 +1,7 @@
 # 版本记录
 
+> **版本口径（2026-12-09）**：本包与另四包统一记 `0.1.2`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
+
 ## [0.2.0] - 2026-12-06
 
 SW2024 实机验收：五个参数工具全过（`param_list` 94 个尺寸、`param_set` 改后回读核对、
@@ -73,7 +75,7 @@ Node 侧一律 mm，Python 侧 `/1000` 再交给 `SystemValue`（米）。漏转
 - `sw_param_check` 的欠定义判断依赖 `IFeature.GetSpecificFeature2()` 返回 `ISketch`，某些 SW 版本上草图特征走的不是这条路，会静默跳过（只记 stderr）。
 - 没有"改完自动导出对比"的能力。系列件批量改造还得自己循环调 `sw_forge_export`。
 
-## [0.2.0] - 计划中
+## [0.3.0] - 计划中
 
 - `sw_param_batch`：读一张表（JSON 或 CSV）批量生成配置 + 导出，做系列件
 - `sw_param_table_driven`：设计表（Design Table）的读写

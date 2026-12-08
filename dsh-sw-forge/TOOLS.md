@@ -1,12 +1,16 @@
 # 工具一览与未竟目标
 
-2026-12-08 · dsh-sw-forge 五包 34 个工具（feature 0.4.0 真机验收加入） · 真机 SW2024 验收结论
+2026-12-08 · dsh-sw-forge 五包 35 个工具（**统一版本 0.1.2**；feature 真机验收；2026-12-09 补 dimension 可标注版） · 真机 SW2024 验收结论
+
+> **版本口径（2026-12-09）**：五包统一记 `0.1.2`（原 core 0.3.0 / feature 0.4.0 / surface·mesh·param 0.2.0 仅作历史）。
+
+
 
 ---
 
 ## 工具清单
 
-### core — `dsh-sw-forge`（12 个，全过）
+### core — `dsh-sw-forge`（13 个，全过）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -22,6 +26,7 @@
 | `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线（build 的草图/拉伸逐条展开）、`view=summary` 分段汇总（几步/体积/存哪/关了没/内存） |
 | `sw_forge_log_mark` | 往流水账里插一条人工标记（"开始做杯子"），不动模型 |
 | `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
+| `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标 1 个基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读。一次只出 1 个尺寸，第二方向待补（见 docs §5 #12） |
 
 
 ### surface — `dsh-sw-forge-surface`（6 个，全过）
@@ -89,16 +94,17 @@
 1. **守卫真机拦截验收**——"连续 new 十次总数不超过 2"、"连续 open 三十个第 26 个被拒"两条完整验收需要干净会话；`_reclaim` 自动回收在触线时的实际行为也待真机确认
 2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
 3. **`param_equation` 语法对齐**——Add2 拒绝带引号/不带引号的方程式
-4. **截图路径写死** `D:\DSH-MODELING\shots\`——改成配置项
+4. **截图路径写死** `D:\DSH-MODELING\work\shots\`——改成配置项
 5. **feature 0.4.1**：`sw_feat_hole` 支持实体面草图；`sw_feat_edit` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
 6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
 7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
 8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 抬到 0.2.0，属虚涨，待用户定夺是否降回 0.1.2
 9. **`close` 的落盘口径**——默认先存再关（0.3.0 已定）；未命名件的自动落盘位置走
-   `saveAs` / `outDir` / `SW_FORGE_OUT_DIR` / 默认 `D:\DSH-MODELING\out`，回收走
+   `saveAs` / `outDir` / `SW_FORGE_OUT_DIR` / 默认 `D:\DSH-MODELING\work\out`，回收走
    `SW_FORGE_RECLAIM_DIR`。要不要改成可配置进 profile 设置，待定
 10. **JS 侧改动待生效**——`sw_forge_close`（含先存后关）、`sw_forge_view`（四视角看板）、
     `sw_forge_log` / `sw_forge_log_mark`（录制回放）都已进源码，但需重启 DSH 才进工具目录；
     Python 侧已实测可用。`sw_forge_view` 与两个 log 工具只差"真实会话里跑一遍"
-11. **录制文件不会自己清**——`D:\DSH-MODELING\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
+11. **录制文件不会自己清**——`D:\DSH-MODELING\work\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
     要不要按天数/总量清理，等实际攒出几十个 run 再定
+

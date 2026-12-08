@@ -78,7 +78,66 @@ def _value(obj, name: str, *args):
     return attr
 
 
-SW_EXE = os.environ.get("SW_EXE") or r"D:\SW\SOLIDWORKS\sldworks.exe"
+def _find_sw_exe() -> str:
+    """找 SLDWORKS.exe：环境变量 → 注册表 App Paths → 常见安装位置。
+
+    不写死单个路径：SW 可以装在任何盘符/目录（本机在
+    D:\\solidworks2024\\SOLIDWORKS\\），写死会让 launch=true 永远报"找不到"。
+    """
+    override = os.environ.get("SW_EXE")
+    if override and os.path.isfile(override):
+        return override
+
+    candidates: list[str] = []
+    try:
+        import winreg
+
+        for root, sub in (
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\SLDWORKS.exe"),
+            (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\SLDWORKS.exe"),
+        ):
+            try:
+                with winreg.OpenKey(root, sub) as key:
+                    value, _ = winreg.QueryValueEx(key, None)
+                    if value:
+                        candidates.append(str(value).strip('"'))
+            except OSError:
+                pass
+        # SLDWORKS.exe 记录其自身路径的版本键
+        for root in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            for sub in (r"SOFTWARE\SolidWorks", r"SOFTWARE\WOW6432Node\SolidWorks"):
+                try:
+                    with winreg.OpenKey(root, sub) as key:
+                        for i in range(winreg.QueryInfoKey(key)[0]):
+                            name = winreg.EnumKey(key, i)
+                            try:
+                                with winreg.OpenKey(key, name + r"\Setup") as setup:
+                                    value, _ = winreg.QueryValueEx(setup, "SolidWorks Folder")
+                                    if value:
+                                        candidates.append(os.path.join(str(value), "SLDWORKS.exe"))
+                            except OSError:
+                                pass
+                except OSError:
+                    pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    for drive in ("C:", "D:", "E:", "F:"):
+        for base in (
+            rf"{drive}\Program Files\SOLIDWORKS Corp\SOLIDWORKS\SLDWORKS.exe",
+            rf"{drive}\SolidWorks\SOLIDWORKS\SLDWORKS.exe",
+            rf"{drive}\solidworks2024\SOLIDWORKS\SLDWORKS.exe",
+            rf"{drive}\SW\SOLIDWORKS\SLDWORKS.exe",
+        ):
+            candidates.append(base)
+
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    return override or ""
+
+
+SW_EXE = _find_sw_exe()
 
 
 def _start_sw_process() -> None:
@@ -91,9 +150,13 @@ def _start_sw_process() -> None:
     """
     import subprocess
 
-    if not os.path.isfile(SW_EXE):
-        raise SwError(f"找不到 SOLIDWORKS 可执行文件：{SW_EXE}（可用 SW_EXE 环境变量指定）")
-    subprocess.Popen([SW_EXE], close_fds=True)
+    exe = SW_EXE or _find_sw_exe()
+    if not exe or not os.path.isfile(exe):
+        raise SwError(
+            f"找不到 SOLIDWORKS 可执行文件（已试过注册表和常见安装路径：{exe or '无'}）。"
+            "请手动打开 SOLIDWORKS，或用 SW_EXE 环境变量指定 SLDWORKS.exe 全路径。"
+        )
+    subprocess.Popen([exe], close_fds=True)
 
 
 def connect(launch: bool = False):
@@ -297,6 +360,26 @@ def to_json(data: Any) -> str:
 # 6. 中文模板下基准面叫「前视/上视/右视基准面」，树里它们的前三个 `RefPlane`
 #    就是这个顺序；草图叫「草图1」，拉伸叫「凸台-拉伸1」，切除叫「切除-拉伸2」
 #    （序号共用一条计数）。
+# 7. `FeatureExtrusion3` 的方向由 **`Dir`（第 3 参）** 控制，`Flip`（第 2 参）**无效**。
+#    2026-12-08 单变量消融（菱形截面 d=35，blind 35）：Flip=T 与 Flip=F 体积和 z 范围
+#    完全相同（85750 / [0,35]），把 Flip 换 True 才让 z 变成 [-35,0]。原先 reverse
+#    接在 Flip 上，所以 `reverse` 一直是空操作。
+# 8. `Dang1`（拔模角）要的是**弧度**，不是度。直接把度数塞进去，拔模角就永远不是你
+#    要的那个值。同一消融里 45° 传裸数得到的是"收成尖顶"的错锥。
+# 9. `Dchk1`（第 8 参）为 True 才应用拔模——这条 0.3.0 已修，本次复验仍然成立。
+# 10. `ModelDocExtension.SaveAs` 的 ExportData 必须给 `VARIANT(VT_DISPATCH, None)`
+#    这个"空 DISPATCH"；直接传 `None` 报「类型不匹配」(-2147352571, subcode 4)。
+#     Errors/Warnings 同理必须 byref I4。`OpenDoc6` 漏掉 Configuration 报
+#     「非选择性的参数」，Errors/Warnings 也得 byref。
+# 11. **不要用 `IModelDoc2.Close()`**：本机 SW2024 会把整个进程打死（RPC 失败），
+#     只能用 `ISldWorks.CloseDoc(title)`。2026-12-08 受控消融证伪了早前"CloseDoc 会
+#     连坐同进程其它文档"的猜测：关一个空件后其它真件仍 same_document=True、文档数
+#     仅 4→3 只少目标空件。历史"关空件后真件消失"实为下一条的连错 pid。
+# 12. **同一个 COM 客户端进程里的 `GetActiveObject('SldWorks.Application')` 永远绑到
+#     同一个实例**（本机实测：新起一个 SldWorks 进程后，同进程 connect() 仍返回旧实例的
+#     文档集）；桌面同时开着两个 SldWorks 进程时，想连另一个必须走 bridge 的 pid 切换。
+#     拿到"文档数为 0"的实例不一定是"文档丢了"，更可能是连错了 pid —— 脚本开头务必
+#     打印 pid 与 ROT 里全部 `SolidWorks_PID_*` 再判断。
 # ====================================================================== #
 
 MM = 0.001
@@ -414,6 +497,209 @@ def focus_doc(sw, name: str = ""):
                 sw.ActivateDoc2(title, False, _byref_int(0))
             return sw.ActiveDoc
     raise SwError(f"DOC_NOT_OPEN：没有打开名为 {name!r} 的文档")
+
+
+def is_dirty(doc) -> bool:
+    """文档有没有未保存的改动（`GetSaveFlag`）。
+
+    本机 SW2024 SP0.1 实测的四种状态：
+      新建空壳            → False
+      有实体、从未保存    → True
+      已保存、未再改      → False
+      已保存之后又改过    → True
+    所以它能当"有改动"的判据，但不能当"是空壳"的判据（空壳也是 False）。
+    """
+    try:
+        return bool(_value(doc, "GetSaveFlag"))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def save_in_place(doc) -> dict[str, Any]:
+    """静默原地保存（已命名的文档）。返回 {ok, dirty, error}。
+
+    `IModelDoc2.Save2(Silent)` 的返回值是**错误码不是布尔**：0 = 成功。
+    0.3.0 之前本仓用 `bool(Save2(...))` 判断，成功时 rc=0 被当成 False，
+    于是每次原地保存都误报 SAVE_FAILED —— 这个 bug 在这里一并绕开：
+    先看 rc，再用 `GetSaveFlag` 回读确认脏标记真的落了，两道都过才算成功。
+
+    实测（SW2024 SP0.1，90366 字节的件、有未保存改动）：
+      Save2(0) → rc=0，耗时 297 ms，GetSaveFlag True→False，文件 mtime 变。
+    不弹任何框。
+    """
+    out = {"ok": False, "dirty": True, "error": ""}
+    try:
+        out["dirty"] = is_dirty(doc)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        rc = _value(doc, "Save2", 0)
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+    try:
+        rc_int = int(rc)
+    except Exception:  # noqa: BLE001
+        rc_int = -1
+    if rc_int != 0:
+        out["error"] = f"Save2 返回错误码 {rc_int}"
+        return out
+    # 回读：rc=0 也可能什么都没写（只读件等情况），脏标记要真的清掉。
+    try:
+        out["dirty"] = is_dirty(doc)
+    except Exception:  # noqa: BLE001
+        out["dirty"] = False
+    if out["dirty"]:
+        out["error"] = "Save2 报成功但文档仍有未保存改动"
+        return out
+    out["ok"] = True
+    return out
+
+
+def close_document(sw, doc, discard: bool = True) -> dict[str, Any]:
+    """安静地关掉一个文档：`ISldWorks.CloseDoc(title)`。
+
+    `discard=True`（默认）先 `SetSaveFlag()` 清脏标记再关——**等于放弃改动**。
+    0.3.1 起这个默认值只给"守卫回收"这类明确不需要内容的场景用；
+    正常调用方应该先存盘（`save_in_place` / Extension.SaveAs）再关，
+    见 ops_doc.close 的 `save` 参数。传 `discard=False` 时不清脏标记。
+
+    **只能用 CloseDoc。** `IModelDoc2.Close()` 在本机 SW2024 上会把整个
+    SLDWORKS 打死：实测 `(-2147023170, '远程过程调用失败。')`，紧接着
+    `NewDocument` 报 `(-2147023174, 'RPC 服务器不可用。')`，进程消失。
+    一次都不要试。
+
+    `SetSaveFlag()` 只改内存里的脏标记，不写盘——它换来的是 CloseDoc 不弹
+    保存确认框。四种状态实测都不弹、不挂：空壳 338ms、有实体未保存 292ms、
+    已保存后又改 295ms、已保存未改 356ms。
+
+    标题**必须在关闭那一刻现读**：SaveAs 之后标题会从「零件2」变成文件名，
+    拿旧标题调 CloseDoc 是静默空操作（不报错、也不关）。
+    """
+    out = {"title": "", "path": "", "dirty": False, "closed": False, "error": ""}
+    try:
+        out["title"] = doc_title(doc)
+        out["path"] = doc_path(doc)
+        out["dirty"] = is_dirty(doc)
+    except Exception:  # noqa: BLE001
+        return out
+    if not out["title"]:
+        out["error"] = "拿不到标题"
+        return out
+
+    if discard:
+        try:
+            _value(doc, "SetSaveFlag")
+        except Exception:  # noqa: BLE001
+            pass  # 标记失败也照关：CloseDoc 依旧不弹框（实测），顶多丢内存副本
+
+    try:
+        sw.CloseDoc(out["title"])
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = f"{type(exc).__name__}: {exc}"
+        return out
+
+    out["closed"] = True
+    return out
+
+
+def open_titles(sw) -> list[str]:
+    """当前打开的文档标题。判定"关掉了没有"必须回读这个，不能只看没抛异常。"""
+    return [doc_title(d) for d in open_documents(sw)]
+
+
+# ---------------------------------------------------------------- 进程内存
+# 文档只增不减的账要能量化：关一个文档到底回收多少 MB。
+# 全部走 ctypes + kernel32/psapi，不引第三方包（本机 pywin32 有，psutil 没有）。
+
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_PROCESS_VM_READ = 0x0010
+
+
+def _sldworks_pid() -> int | None:
+    """按进程名找到 SLDWORKS.exe 的 pid（Toolhelp 快照，取第一个）。"""
+    if pythoncom is None:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:  # noqa: BLE001
+        return None
+
+    class PROCESSENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ProcessID", wintypes.DWORD),
+            ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+            ("th32ModuleID", wintypes.DWORD),
+            ("cntThreads", wintypes.DWORD),
+            ("th32ParentProcessID", wintypes.DWORD),
+            ("pcPriClassBase", ctypes.c_long),
+            ("dwFlags", wintypes.DWORD),
+            ("szExeFile", ctypes.c_char * 260),
+        ]
+
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)
+        if snap == -1:
+            return None
+        try:
+            entry = PROCESSENTRY32()
+            entry.dwSize = ctypes.sizeof(PROCESSENTRY32)
+            ok = k32.Process32First(snap, ctypes.byref(entry))
+            while ok:
+                name = entry.szExeFile.decode("mbcs", "ignore").lower()
+                if name == "sldworks.exe":
+                    return int(entry.th32ProcessID)
+                ok = k32.Process32Next(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
+def sw_memory_mb() -> int | None:
+    """SLDWORKS 的私有内存（MB）。读不到返回 None，绝不因为测内存把主流程搞挂。"""
+    pid = _sldworks_pid()
+    if not pid:
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD),
+                ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+                ("PrivateUsage", ctypes.c_size_t),
+            ]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        handle = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return None
+        try:
+            counters = PROCESS_MEMORY_COUNTERS_EX()
+            counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS_EX)
+            if not psapi.GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.cb):
+                return None
+            return int(counters.PrivateUsage // (1024 * 1024))
+        finally:
+            k32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def tree_items(doc) -> list[tuple[str, str, Any]]:
@@ -598,6 +884,30 @@ def base_planes(doc) -> list[tuple[str, Any]]:
     return [(name, feat) for name, kind, feat in tree_items(doc) if kind == "RefPlane"]
 
 
+def plane_mode(name: str) -> str:
+    """把任何语言的基准面名归一成 front/top/right。
+
+    必须按"名字里包含"来判：_pick_plane 返回的是树里的真实名（中文模板下是
+    「上视基准面」），不是 short key。早先 _project_entities 只认 top/上视，
+    拿到「上视基准面」就落到 front 分支，矩形被压成一条线（y 全 0），
+    草图没有封闭轮廓 → 拉伸静默返回 None。这是 0.3.0 考题第一个 FAIL 的根因。
+    """
+    key = (name or "").strip().lower()
+    if key in ("front", "前视", "前", "front plane"):
+        return "front"
+    if key in ("top", "上视", "上", "俯视", "top plane"):
+        return "top"
+    if key in ("right", "右视", "右", "right plane"):
+        return "right"
+    if "上视" in key or "top" in key or "俯视" in key:
+        return "top"
+    if "右视" in key or "right" in key:
+        return "right"
+    if "前视" in key or "front" in key:
+        return "front"
+    return "front"
+
+
 def _pick_plane(doc, on: str):
     """on: front/top/right（任何语言的模板都认）或基准面自己的名字。"""
     planes = base_planes(doc)
@@ -631,7 +941,7 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
     不投影的话，top 面上 [x,0,z] 的两个点 y 都是 0，CreateCornerRectangle
     会退化成一条线，SW 直接丢弃空草图 —— 表现就是"草图退出后特征树里没看到新草图"。
     """
-    key = (on or "front").strip().lower()
+    key = plane_mode(on)
     if key in ("top", "上视", "上"):
         mode = "top"
     elif key in ("right", "右视", "右"):
@@ -643,9 +953,16 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
         vals = [float(v) for v in p] + [0.0] * (3 - len(p))
         x, y, z = vals[:3]
         if mode == "top":
-            return [x, z, 0.0]
+            # 上视基准面的草图局部 Y 轴指向模型 -Z（实测：输入 z=80 的矩形，
+            # 拉伸后包围盒是 z -80..0）。要保证"输入模型坐标 = 得到模型坐标"，
+            # 这里必须取反，否则所有按 z 正方向给的点（孔心、边、面）都会打在实体外。
+            return [x, -z, 0.0]
         if mode == "right":
-            return [y, z, 0.0]
+            # 右视基准面的局部 X 轴指向模型 -Z、局部 Y 轴指向模型 +Y
+            # （实测：输入 corner[0,0,0] opposite[0,30,40]，拉伸后包围盒是
+            # y 0..40、z -30..0——即 30 落到了 z 上、40 落到了 y 上）。
+            # 因此 (u,v) = (-z, y) 才保证"输入模型坐标 = 得到模型坐标"。
+            return [-z, y, 0.0]
         return [x, y, 0.0]
 
     out = []
@@ -779,14 +1096,209 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
     }
 
 
+# ------------------------------------------------- 面上草图（sw_forge_sketch_face）
+
+def _sketch_face_core(doc, point_mm=None, normal=None):
+    """按法向/最近点在实体上找面，返回 (face, info)。找不到抛 SwError。"""
+    faces = []
+    try:
+        bodies = _value(doc, "GetBodies2", 0, True) or []
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(f"COM_ERROR：枚举实体失败（{exc}）") from exc
+    for body in bodies:
+        try:
+            for face in _value(body, "GetFaces") or []:
+                try:
+                    box = list(_value(face, "GetBox") or [])
+                    if len(box) < 6:
+                        continue
+                    center = [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2]
+                    n = list(_value(face, "Normal") or [0.0, 0.0, 1.0])
+                    faces.append({
+                        "face": face,
+                        "box_mm": [v / MM for v in box],
+                        "center_mm": [v / MM for v in center],
+                        "normal": [v / MM for v in n],
+                    })
+                except Exception:  # noqa: BLE001
+                    continue
+        except Exception:  # noqa: BLE001
+            continue
+    if not faces:
+        raise SwError("NO_FACE：活动文档里没有可枚举的面（先建实体再画面上草图）")
+
+    if normal is None and point_mm is None:
+        raise SwError("BAD_REQUEST：必须给 face_point_mm 或 face_normal 之一")
+
+    def _pt(p):
+        vals = [float(v) for v in p] + [0.0] * (3 - len(p))
+        return vals[:3]
+
+    scored = []
+    for f in faces:
+        score = 0.0
+        if normal is not None:
+            n = _pt(normal)
+            fn = f["normal"]
+            dot = abs(fn[0] * n[0] + fn[1] * n[1] + fn[2] * n[2])
+            if dot < 0.98:
+                continue
+            score += dot
+        if point_mm is not None:
+            # 点到面的包围盒表面的距离（点在盒内/盒面上记 0），比"到面心距离"
+            # 稳：给顶面中心 [0,10,0] 时，前视面（点恰在其边界上）不会抢在顶面前。
+            bx = f["box_mm"]
+            p = _pt(point_mm)
+            dx = max(bx[0] - p[0], 0.0, p[0] - bx[3])
+            dy = max(bx[1] - p[1], 0.0, p[1] - bx[4])
+            dz = max(bx[2] - p[2], 0.0, p[2] - bx[5])
+            dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+            # 距离为主项（权重 1/mm），面积做平分时的次级项：大面优先
+            area = max((bx[3] - bx[0]) * (bx[4] - bx[1]), 1e-9)
+            score = score - dist + math.log(area) * 1e-3
+        scored.append((score, f))
+
+    if not scored:
+        raise SwError("NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）")
+    scored.sort(key=lambda t: t[0], reverse=True)
+    return scored[0][1], None
+
+
+def _sketch_matrix(sm):
+    """读活动草图的 ModelToSketchTransform（16 double，行主序，行向量约定）。"""
+    active = None
+    try:
+        active = _value(sm, "ActiveSketch")
+    except Exception:  # noqa: BLE001
+        active = None
+    if active is None:
+        raise SwError("COM_ERROR：草图没开始（面可能没选中）")
+    try:
+        mat = _value(active, "ModelToSketchTransform")
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(f"COM_ERROR：拿不到 ModelToSketchTransform（{exc}）") from exc
+    data = list(_value(mat, "ArrayData") or [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
+    if len(data) != 16:
+        raise SwError(f"COM_ERROR：ModelToSketchTransform.ArrayData 长度 {len(data)} ≠ 16")
+    return data
+
+
+def _model_to_sketch_local(mat16, pts_mm):
+    """模型空间 mm 点 → 草图局部 mm 点。
+
+    矩阵本身用米（实测），点先除 MM 再乘；行向量约定：sketch = model × M。
+    （与 feature 包 _to_sketch_space 同款数学，实测过 top 面草图往返。）
+    """
+    mx = [mat16[i * 4:(i * 4) + 4] for i in range(4)]
+    out = []
+    for raw in pts_mm:
+        x, y, z = [float(v) for v in raw] + [0.0] * (3 - len(raw))
+        x, y, z = x / MM, y / MM, z / MM
+        sx = x * mx[0][0] + y * mx[1][0] + z * mx[2][0] + mx[3][0]
+        sy = x * mx[0][1] + y * mx[1][1] + z * mx[2][1] + mx[3][1]
+        sz = x * mx[0][2] + y * mx[1][2] + z * mx[2][2] + mx[3][2]
+        out.append([sx * MM, sy * MM, sz * MM])
+    return out
+
+
+def sketch_on_face(doc, point_mm=None, normal=None, entities=None):
+    """在实体面上画草图并退出（2.1 面上草图）。
+
+    流程：找面 → 选中 → InsertSketch(True) → 读 ModelToSketchTransform →
+    模型坐标投影成草图局部坐标 → _draw_entities 画 → 退出。
+    """
+    _require_part(doc, "面上草图")
+    found, err = _sketch_face_core(doc, point_mm, normal)
+    if found is None:
+        raise SwError(err or "NO_FACE")
+    face = found["face"]
+    _clear_selection(doc)
+    picked = False
+    try:
+        picked = bool(face.Select4(False, VARIANT(pythoncom.VT_DISPATCH, None)))
+    except Exception:  # noqa: BLE001
+        picked = False
+    if not picked:
+        try:
+            picked = bool(face.Select2(False, 0))
+        except Exception:  # noqa: BLE001
+            picked = False
+    if not picked:
+        raise SwError("COM_ERROR：选不中目标面")
+    before = set(feature_names(doc))
+    sm = doc.SketchManager
+    try:
+        _value(sm, "InsertSketch", True)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(f"COM_ERROR：进不了面上草图（{type(exc).__name__}: {exc}）") from exc
+    mat16 = None
+    try:
+        mat16 = _sketch_matrix(sm)
+        projected = []
+        for raw in entities or []:
+            item = dict(raw)
+            for field in ("from", "to", "through", "corner", "opposite", "center", "point"):
+                if field in item and isinstance(item[field], (list, tuple)):
+                    vals = [float(v) for v in item[field]] + [0.0] * (3 - len(item[field]))
+                    item[field] = _model_to_sketch_local(mat16, [vals[:3]])[0]
+            if "points" in item:
+                item["points"] = _model_to_sketch_local(
+                    mat16, [[float(v) for v in p][:3] + [0.0] * (3 - len(p)) for p in item["points"]])
+            projected.append(item)
+        counts = _draw_entities(sm, projected)
+    except SwError:
+        try:
+            _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里
+        except Exception:  # noqa: BLE001
+            pass
+        leftover = [n for n in feature_names(doc) if n not in before]
+        if leftover:
+            rollback(doc, leftover)
+        raise
+    _value(sm, "InsertSketch", True)
+    created = [n for n in feature_names(doc) if n not in before]
+    new_sketch = ""
+    for candidate in created:
+        feat = find_feature(doc, candidate)
+        if feat is None:
+            continue
+        try:
+            if str(_value(feat, "GetTypeName2")) == "ProfileFeature":
+                new_sketch = candidate
+                break
+        except Exception:  # noqa: BLE001
+            continue
+    if not new_sketch:
+        raise SwError("COM_ERROR：面上草图退出后特征树里没看到新草图")
+    return {
+        "op": "sketch_face",
+        "face_normal": found["normal"],
+        "face_center_mm": found["center_mm"],
+        "name": new_sketch,
+        "entities": counts,
+        "segments": sum(counts.values()),
+    }
+
+
 def _extrusion_args(*, single: bool, end1: int, end2: int, depth: float,
                     reverse: bool, merge: bool, draft_deg: float) -> tuple:
+    # Dchk1（index 7）= "draft outward" 开关：SW 只在它为 True 时才应用
+    # DraftAngle1。原先恒 False，导致 draft_deg 是静默空操作（真机实测：
+    # 带 6.34° draft 与不带 draft 的体积完全相同）。有拔模角（任意符号）时打开它。
+    # 实测：正角度=远离草图方向收窄；负角度=远离草图方向放宽（用于上宽下窄）。
+    dchk1 = draft_deg != 0.0
+    # 2026-12-08 真机消融（单变量，菱形截面 d=35）：
+    #   1. `Flip`（index 1）对方向**完全无效**——Flip=T 与 Flip=F 的 V 与 z 范围
+    #      一模一样。真正翻转方向的是 `Dir`（index 2）：Dir=T 使 z 从 [0,35] 变
+    #      [-35,0]。原先 reverse 接到了 Flip 上，所以 reverse 一直是空操作。
+    #   2. `Dang1` 要的是**弧度**。原先直接把 draft_deg 塞进去，45° 被当成 45rad
+    #      截断处理，拔模角永远不是用户要的那个值。
     return (
-        single, reverse, False,
+        single, False, reverse,
         end1, end2,
         depth, depth if not single else 0.0,
-        False, False, False, False,
-        draft_deg, 0.0,
+        dchk1, False, False, False,
+        math.radians(draft_deg), 0.0,
         False, False, False, False,
         merge, True, True,
         0, 0.0, False,
@@ -795,12 +1307,15 @@ def _extrusion_args(*, single: bool, end1: int, end2: int, depth: float,
 
 def _cut_args(*, single: bool, end1: int, end2: int, depth: float, reverse: bool,
               draft_deg: float) -> tuple:
+    # 同 _extrusion_args：Dchk1 为 True 才应用拔模角，否则 draft_deg 静默无效；
+    # reverse 走 Dir（index 2）而不是 Flip；Dang1 必须是弧度。
+    dchk1 = draft_deg != 0.0
     return (
-        single, reverse, False,
+        single, False, reverse,
         end1, end2,
         depth, depth if not single else 0.0,
-        False, False, False, False,
-        draft_deg, 0.0,
+        dchk1, False, False, False,
+        math.radians(draft_deg), 0.0,
         False, False, False, False,
         False,  # NormalCut
         True, True,
@@ -853,16 +1368,43 @@ def extrude(
     attempts: list[str] = []
     if cut:
         end1 = END_THROUGH_ALL if cond == END_THROUGH_ALL_BOTH else cond
-        for single in (False, True):
+        # 面上草图（sketch_on_face）的法向指向实体外，through_all 朝外切不到
+        # 任何料——SW 直接返回空（真机实测）。reverse（Dir=T）对 cut4 无效，
+        # 材料在内侧时靠下面的 through_all 兜底（盲切到包围盒最大尺寸）。
+        for single, rev in ((False, False), (True, False), (False, True), (True, True)):
             end2 = end1 if not single else END_BLIND
-            attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm)")
+            attempts.append(f"FeatureCut4(single={single}, end={end}, d={float(depth_mm):g}mm, reverse={rev})")
             feature = _value(
                 fm, "FeatureCut4",
                 *_cut_args(single=single, end1=end1, end2=end2,
-                           depth=depth, reverse=reverse, draft_deg=draft_deg),
+                           depth=depth, reverse=rev or reverse, draft_deg=draft_deg),
             )
             if feature is not None:
                 break
+        if feature is None and end == "through_all":
+            # through_all 全部落空时，退回盲切并把深度取到实体包围盒最大尺寸
+            # （切得比实体深没有副作用，等价于"贯穿"）。真机实测：面上草图
+            # 的 cut4 只能朝面法向（向外）切——Dir/Flip/负深度/mid_plane/
+            # NormalCut 全试过都拿不到朝内的料；材料在内侧时（如顶面打
+            # 通孔）此兜底也会落空，报下面的明确错误。
+            try:
+                box = part_box_mm(doc) or {}
+                size = box.get("size_mm") or [0, 0, 0]
+                fallback = max(size) or 10.0
+            except Exception:  # noqa: BLE001
+                fallback = 10.0
+            attempts.append(f"FeatureCut4(single=False, end=blind, d={fallback:g}mm, through_all 兜底)")
+            feature = _value(
+                fm, "FeatureCut4",
+                *_cut_args(single=False, end1=END_BLIND, end2=END_BLIND,
+                           depth=fallback * MM, reverse=False, draft_deg=draft_deg),
+            )
+            if feature is None:
+                raise SwError(
+                    "COM_NULL：面上草图的切除只能朝面法向（向外）切，材料在"
+                    "法向内侧时（如顶面打通孔）切不到料。对策：在材料另一侧的"
+                    "面上画草图再切，或改用基准面草图；" + "；".join(attempts)
+                )
     else:
         if cond == END_THROUGH_ALL_BOTH:
             end1, end2, single = END_THROUGH_ALL, END_THROUGH_ALL, False
@@ -1007,3 +1549,643 @@ def rebuild_report(doc) -> dict[str, Any]:
     }
     report.update(geometry_snapshot(doc))
     return report
+
+
+# ---------------------------------------------------------------------------
+# 2.2 草图尺寸（dimension）——真机消融结论（2026-12-08 / 2026-12-09 复核）：
+#   * IModelDocExtension.AddDimension(x,y,z,dir) 返回 None 且不建尺寸；
+#   * doc.AddDimension2(x,y,z)：退出草图后选择被清空 → 立即返回 None；
+#     草编态直接调 → 也是 None（2026-12-09 实测，0.0s 返回）；
+#   * SketchManager.AddAlongXDimension / AddAlongYDimension（索引里官方"沿轴标注"
+#     接口，返回 DisplayDimension）：草编态两段已选中时**锁死 SW 主线程**，
+#     不弹任何框，connect/ActiveDoc 全部无响应，只能强杀 SLDWORKS 进程；
+#   * ISketch.AutoDimension（官方"自动尺寸"）：同样锁死。
+#   结论：SW 2024 SP0.1 这套破解版在"无 GUI 交互"的自动化上下文里，尺寸标注
+#   相关 API 会死锁，硬调一次就把 SW 弄死。所以 dimension 改为**纯只读**：
+#   回读已有尺寸 + 按端点算几何间距（净间隙），可选与期望值比对。
+#   真要标注尺寸，在 SW 界面手工点（人机协同），不进自动化链路。
+# ---------------------------------------------------------------------------
+
+
+def _watchdog_dialogs():
+    """把 SW 弹出的模态错误框关掉（AddDimension2 的挂死伴随物）。
+
+    2026-12-09 改：原来是 sw.GetUserWindowWindows() 遍历 + win.Close()，
+    那是走 COM 的——SW 主线程被模态框卡住时，这条调用自己也会卡，
+    直连脚本看不出来，桥子进程里就是它把看门狗一起拖死。
+    现在改用 EnumWindows + PostMessage(WM_CLOSE)：纯 Win32，外部线程照样能关，
+    不碰 COM、不依赖调用方的消息泵。
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        WM_CLOSE = 0x0010
+        targets = []
+
+        EnumProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd, _lparam):
+            cls = ctypes.create_unicode_buffer(64)
+            title = ctypes.create_unicode_buffer(256)
+            user32.GetClassNameW(hwnd, cls, 64)
+            user32.GetWindowTextW(hwnd, title, 256)
+            # 只碰标准对话框（类名 #32770），标题带"错误/Error"，别误关主窗口
+            if cls.value == "#32770" and ("错误" in title.value or "Error" in title.value):
+                targets.append(hwnd)
+            return True
+
+        user32.EnumWindows(EnumProc(_cb), 0)
+        for hwnd in targets:
+            user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True) -> dict[str, Any]:
+    """尺寸：AutoDimension2 基准线法自动标注 + 回读已有尺寸 + 净间距核对。
+
+    2026-12-09 修订（第二次结论，取代"API 不可用"那条）：社区 skill
+    （refs/community-plugins/solidworks-automation-skill/scripts/sw_part.py
+    auto_dimension_sketch）的写法在我们机器上**验证成立**——关键是先按 Mark
+    选好基准线，再调 AutoDimension2：
+        垂直线 Select3(append=False, Mark=2)   # swAutodimMark_e 2=水平基准
+        水平线 Select3(append=True,  Mark=4)   # 4=垂直基准
+        ISketch.AutoDimension2(1, 1, -1, 1, -1)   # 全实体/Baseline/Below/Left
+    实测 rv=0（0.03 s），生成 D1@草图1=40 mm。反例：不带基准线直接
+    AutoDimension / AddDimension2 → 锁死主线程。所以死锁根因是"缺基准线标记"，
+    不是 API 本身不可用。
+    已知限制：一次调用只产出 1 个基准尺寸；第二次调用 SW 判"已完成"不新增，
+    要第二个方向的尺寸得手工或在界面补。
+
+    seg_a / seg_b：草图上两条线段的端点 [[x,y,z],[x,y,z]]（模型空间 mm），
+    用来指定基准线；会给 seg_a 的竖线配 mark=2、seg_b 的横线配 mark=4，
+    方向不符时自动交换，缺一条时按方向自动挑。
+    expect_mm：可选，与段长或净间隙之一相符（±0.05）即 pass。
+    annotate：是否真的执行 AutoDimension2 标注（默认 True）。
+    """
+    _require_part(doc, "读尺寸")
+    for label, seg in (("seg_a", seg_a), ("seg_b", seg_b)):
+        if not (isinstance(seg, (list, tuple)) and len(seg) == 2
+                and all(isinstance(p, (list, tuple)) and len(p) >= 3 for p in seg)):
+            raise SwError(f"BAD_REQUEST：{label} 要 [[x,y,z],[x,y,z]] 端点数组")
+
+    sketch_name = ""
+    for _name, kind, _feat in tree_items(doc):
+        if kind == "ProfileFeature":
+            sketch_name = _name
+            break
+    if not sketch_name:
+        raise SwError("NO_ACTIVE_DOC：这个零件里没有草图（尺寸只能作用在草图上）")
+
+    dims_before = _display_dims(doc)
+
+    mark = {"attempted": False, "ok": False, "return_code": None, "code": None,
+            "baseline": None}
+    if annotate:
+        mark = _autodimension_baseline(doc, seg_a, seg_b)
+
+    dims = _display_dims(doc)
+    before_names = {d["name"] for d in dims_before}
+    created = [d for d in dims if d["name"] not in before_names]
+
+    # 几何量：段长 + 两条线段的净间隙（取非零的那个方向，正好就是"尺寸"的含义）
+    def _pair(seg):
+        p1, p2 = seg[0], seg[1]
+        return (float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))
+
+    a1, a2 = _pair(seg_a)
+    b1, b2 = _pair(seg_b)
+    a_len = round(((a2[0] - a1[0]) ** 2 + (a2[1] - a1[1]) ** 2) ** 0.5, 3)
+    b_len = round(((b2[0] - b1[0]) ** 2 + (b2[1] - b1[1]) ** 2) ** 0.5, 3)
+
+    ax_min, ax_max = sorted((a1[0], a2[0]))
+    bx_min, bx_max = sorted((b1[0], b2[0]))
+    ay_min, ay_max = sorted((a1[1], a2[1]))
+    by_min, by_max = sorted((b1[1], b2[1]))
+    x_gap = round(max(0.0, max(bx_min - ax_max, ax_min - bx_max)), 3)
+    y_gap = round(max(0.0, max(by_min - ay_max, ay_min - by_max)), 3)
+
+    measured = {
+        "a_len_mm": a_len,
+        "b_len_mm": b_len,
+        "x_gap_mm": x_gap,
+        "y_gap_mm": y_gap,
+    }
+
+    passed = None
+    hit = None
+    if expect_mm is not None:
+        target = float(expect_mm)
+        for key, val in measured.items():
+            if abs(val - target) <= 0.05:
+                passed, hit = True, key
+                break
+        if passed is None:
+            passed = False
+
+    return {
+        "op": "dimension",
+        "sketch": sketch_name,
+        "created": created,
+        "dims": dims,
+        "measured": measured,
+        "expect_mm": None if expect_mm is None else float(expect_mm),
+        "pass": passed,
+        "matched": hit,
+        "mark": mark,
+        "note": ("AutoDimension2 基准线法：垂直线 mark=2（水平基准）+ 水平线 mark=4"
+                 "（垂直基准）→ rv=0 生成基准尺寸。一次只出 1 个尺寸；第二个方向的"
+                 "尺寸需界面手工补。不要用 AddDimension2 / AddAlongX（会锁死）。"),
+    }
+
+
+def _display_dims(doc, limit: int = 12) -> list[dict[str, Any]]:
+    """遍历特征树收集显示尺寸（名 + 值 mm）。"""
+    dims: list[dict[str, Any]] = []
+    f = _value(doc, "FirstFeature")
+    while f is not None and len(dims) < limit:
+        try:
+            dd = _value(f, "GetFirstDisplayDimension")
+        except Exception:  # noqa: BLE001
+            dd = None
+        while dd is not None and len(dims) < limit:
+            try:
+                dim = _value(dd, "GetDimension2", 0)
+                if dim is not None:
+                    dims.append({
+                        "name": str(dim.FullName),
+                        "value_mm": round(float(dim.SystemValue) * 1000.0, 3),
+                    })
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                dd = _value(dd, "GetNext3")
+            except Exception:  # noqa: BLE001
+                dd = None
+        try:
+            f = _value(f, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return dims
+
+
+def _empty_callout():
+    """Select3 的 Callout 参数要 VT_DISPATCH 空值，直接传 None 会类型不匹配。"""
+    try:
+        import pythoncom
+        from win32com.client import VARIANT
+
+        return VARIANT(pythoncom.VT_DISPATCH, None)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _seg_endpoints_mm(seg) -> tuple[tuple[float, float], tuple[float, float]]:
+    """取草图段两端点（mm）。GetStartPoint/GetEndPoint 返回 tuple 或点对象。"""
+    sp = _value(seg, "GetStartPoint")
+    ep = _value(seg, "GetEndPoint")
+
+    def conv(p):
+        if isinstance(p, (tuple, list)):
+            return float(p[0]) / MM, float(p[1]) / MM
+        return float(p.X) / MM, float(p.Y) / MM
+
+    return conv(sp), conv(ep)
+
+
+def _seg_is_horizontal(seg):
+    try:
+        s, e = _seg_endpoints_mm(seg)
+    except Exception:  # noqa: BLE001
+        return None
+    return abs(e[0] - s[0]) >= abs(e[1] - s[1])
+
+
+def _match_segment(segs, want_endpoints, tol=1e-2):
+    """按端点（mm，容差 0.01）匹配草图段：两端点都要对上，端点顺序可反。"""
+    want = [(float(p[0]), float(p[1])) for p in want_endpoints]
+    if len(want) != 2:
+        return None
+    w1, w2 = want
+    for seg in segs:
+        try:
+            s, e = _seg_endpoints_mm(seg)
+        except Exception:  # noqa: BLE001
+            continue
+
+        def near(p, w):
+            return abs(p[0] - w[0]) < tol and abs(p[1] - w[1]) < tol
+
+        if (near(s, w1) and near(e, w2)) or (near(s, w2) and near(e, w1)):
+            return seg
+    return None
+
+
+def _autodimension_baseline(doc, seg_a, seg_b) -> dict[str, Any]:
+    """社区方案落地：选基准线（竖 mark=2 / 横 mark=4）→ ISketch.AutoDimension2。
+
+    出处：refs/community-plugins/solidworks-automation-skill/scripts/sw_part.py
+    的 auto_dimension_sketch。2026-12-09 实测 rv=0、0.03 s 生成 D1@草图1。
+    不抛异常，失败用 code 说明（调用方据此回落到只读核对）。
+    """
+    info: dict[str, Any] = {
+        "attempted": True, "ok": False, "return_code": None,
+        "code": None, "baseline": None,
+    }
+    sm = _value(doc, "SketchManager")
+    sk = _value(sm, "ActiveSketch")
+    entered = sk is None
+    if entered:
+        # 退出态下 InsertSketch(True) 只有在"选中草图特征"时才进入编辑，
+        # 否则会新建一张空草图。所以先选中已有草图特征。
+        feat = None
+        for _n, kind, f in tree_items(doc):
+            if kind == "ProfileFeature":
+                feat = f
+                break
+        if feat is None:
+            info["code"] = "NO_PROFILE_FEATURE"
+            return info
+        try:
+            feat.Select2(False, 0)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            _value(sm, "InsertSketch", True)  # 进入草图编辑
+        except Exception as exc:  # noqa: BLE001
+            info["code"] = "ENTER_SKETCH_FAILED:%s" % exc
+            return info
+        sk = _value(sm, "ActiveSketch")
+    if sk is None:
+        info["code"] = "SKETCH_NOT_ACTIVE"
+        return info
+
+    segs = []
+    try:
+        segs = list(_value(sk, "GetSketchSegments"))
+    except Exception as exc:  # noqa: BLE001
+        info["code"] = "SEGMENTS_FAILED:%s" % exc
+
+    vseg = _match_segment(segs, seg_a)
+    hseg = _match_segment(segs, seg_b)
+    if vseg is not None and _seg_is_horizontal(vseg) is True:
+        vseg, hseg = hseg, vseg
+    if vseg is None or hseg is None:
+        auto_v = auto_h = None
+        for seg in segs:
+            hor = _seg_is_horizontal(seg)
+            if hor is False and auto_v is None:
+                auto_v = seg
+            elif hor is True and auto_h is None:
+                auto_h = seg
+        vseg = vseg or auto_v
+        hseg = hseg or auto_h
+    if vseg is None or hseg is None:
+        info["code"] = "NO_BASELINE_PAIR"
+        if entered:
+            try:
+                _value(sm, "InsertSketch", True)
+            except Exception:  # noqa: BLE001
+                pass
+        return info
+
+    clear = _empty_callout()
+    _clear_selection(doc)
+    ok1 = ok2 = False
+    try:
+        ok1 = bool(_value(vseg, "Select3", False, 2, clear))
+        ok2 = bool(_value(hseg, "Select3", True, 4, clear))
+    except Exception as exc:  # noqa: BLE001
+        info["code"] = "SELECT3_FAILED:%s" % exc
+    try:
+        v_pts = _seg_endpoints_mm(vseg)
+        h_pts = _seg_endpoints_mm(hseg)
+        info["baseline"] = {
+            "vertical_mm": [[round(v_pts[0][0], 3), round(v_pts[0][1], 3)],
+                            [round(v_pts[1][0], 3), round(v_pts[1][1], 3)]],
+            "horizontal_mm": [[round(h_pts[0][0], 3), round(h_pts[0][1], 3)],
+                              [round(h_pts[1][0], 3), round(h_pts[1][1], 3)]],
+            "selected": [ok1, ok2],
+        }
+    except Exception:  # noqa: BLE001
+        pass
+
+    rv = None
+    try:
+        rv = int(_value(sk, "AutoDimension2", 1, 1, -1, 1, -1))
+    except Exception as exc:  # noqa: BLE001
+        info["code"] = "AUTODIM_FAILED:%s" % exc
+    info["return_code"] = rv
+    try:
+        _value(doc, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+    _clear_selection(doc)
+    if entered:
+        try:
+            _value(sm, "InsertSketch", True)  # 退出草图
+        except Exception:  # noqa: BLE001
+            pass
+    info["ok"] = rv == 0
+    if rv is not None and rv != 0 and info["code"] is None:
+        info["code"] = "AUTODIM_RETURN_%s" % rv
+    return info
+
+
+def _select_sketch_segments(doc, endpoints_a, endpoints_b):
+    """退出草图后按端点匹配选中两段（Select2：首段非累加、次段累加，v16 路径）。
+
+    返回 (segs_a, segs_b)。
+    """
+    sm = doc.SketchManager
+    try:
+        _value(sm, "InsertSketch", True)  # 退出草图（AddDimension2 只认退出态）
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        segs = list(_value(sm.ActiveSketch, "GetSketchSegments"))
+    except Exception:  # noqa: BLE001
+        segs = []
+    want_a = [(float(p[0]), float(p[1])) for p in endpoints_a]
+    want_b = [(float(p[0]), float(p[1])) for p in endpoints_b]
+
+    def match(seg, want):
+        try:
+            sp = _value(seg, "GetStartPoint")
+            ep = _value(seg, "GetEndPoint")
+            if isinstance(sp, (tuple, list)):
+                start = (float(sp[0]) / MM, float(sp[1]) / MM)
+            else:
+                start = (float(sp.X) / MM, float(sp.Y) / MM)
+            if isinstance(ep, (tuple, list)):
+                end = (float(ep[0]) / MM, float(ep[1]) / MM)
+            else:
+                end = (float(ep.X) / MM, float(ep.Y) / MM)
+        except Exception:  # noqa: BLE001
+            return False
+        for w in want:
+            if ((abs(start[0] - w[0]) < 1e-2 and abs(start[1] - w[1]) < 1e-2)
+                    or (abs(end[0] - w[0]) < 1e-2 and abs(end[1] - w[1]) < 1e-2)):
+                return True
+        return False
+
+    segs_a = [s for s in segs if match(s, want_a)]
+    segs_b = [s for s in segs if match(s, want_b)]
+    if segs_a:
+        _clear_selection(doc)
+        if not _select(segs_a[0]):
+            return [], []
+    for s in segs_b:
+        try:
+            if not bool(_value(s, "Select2", True, 0)):
+                break
+        except Exception:  # noqa: BLE001
+            break
+    return segs_a, segs_b
+
+
+# ---------------------------------------------------------------------------
+# 特征函数（hole / pattern / fillet / chamfer / shell）——选择层 + 特征。
+# 真机验证状态：孔与阵列已真机通过（2026-12-08）；圆角/倒角/抽壳待真机。
+# ---------------------------------------------------------------------------
+
+
+def _require_selection(doc):
+    n = 0
+    try:
+        n = int(_value(doc.SelectionManager, "GetSelectedObjectCount2", -1))
+    except Exception:  # noqa: BLE001
+        pass
+    if n < 1:
+        raise SwError("COM_ERROR：当前没有选中任何面/边（先用 sw_feat_pick 选）")
+
+
+def hole(doc, points, diameter_mm, end="through_all", depth_mm=None) -> dict[str, Any]:
+    """孔：在 front 平面（z=0）按给定点打圆孔（草图圆 + 切除几何等价）。"""
+    _require_part(doc, "打孔")
+    if not points:
+        raise SwError("BAD_REQUEST：points 不能为空")
+    if float(diameter_mm) <= 0:
+        raise SwError("BAD_REQUEST：diameter_mm 必须为正")
+    end = (end or "through_all").strip().lower()
+    if end not in ("through_all", "blind"):
+        raise SwError("BAD_REQUEST：end 只能是 through_all / blind")
+    if end == "blind" and depth_mm is None:
+        raise SwError("BAD_REQUEST：blind 孔需要 depth_mm")
+    before = set(feature_names(doc))
+    sm = doc.SketchManager
+    sm.InsertSketch(True)
+    counts = _draw_entities(sm, [
+        {"type": "circle", "center": list(points[0]), "diameter": float(diameter_mm)}
+    ])
+    sm.InsertSketch(True)
+    created = [n for n in feature_names(doc) if n not in before]
+    if not created:
+        raise SwError("COM_NULL：草图圆没建出来")
+    profile = find_feature(doc, created[-1])
+    if profile is None:
+        raise SwError("NO_ACTIVE_DOC：找不到新草图")
+    _clear_selection(doc)
+    if not _select(profile):
+        raise SwError("COM_ERROR：选不中草图")
+    cond = 4 if end == "through_all" else 1
+    depth_val = float(depth_mm) if end == "blind" else 0.0
+    feature = _value(
+        doc.FeatureManager, "FeatureCut4",
+        False, False, False,
+        cond, cond,
+        depth_val * MM, depth_val * MM,
+        False, False, False, False,
+        0.0, 0.0,
+        False, False, False, False,
+        False, True, True,
+        False, False, False,
+        0, 0.0, False,
+        True,
+    )
+    if feature is None:
+        rollback(doc, created)
+        raise SwError("COM_NULL：孔的切除没生成")
+    names = [n for n in feature_names(doc) if n not in before]
+    return {
+        "op": "hole",
+        "name": names[-1] if names else "",
+        "sketch": created[-1],
+        "diameter_mm": float(diameter_mm),
+        "end": end,
+        "depth_mm": float(depth_mm) if end == "blind" else None,
+        "points": [list(p[:3]) for p in points],
+    }
+
+
+def _auto_axis(doc):
+    for _name, kind, feat in tree_items(doc):
+        if kind == "RefAxis":
+            return _name
+    return None
+
+
+def pattern(doc, feature, kind="linear", count=2, spacing_mm=10.0, angle_deg=0.0,
+            equal_spacing=True, flip=False, flip2=False, geometry_pattern=False) -> dict[str, Any]:
+    """阵列：feature 为种子特征名（特征树准确名）。"""
+    _require_part(doc, "阵列")
+    if not feature:
+        raise SwError("BAD_REQUEST：feature 不能为空")
+    if int(count) < 2:
+        raise SwError("BAD_REQUEST：count 至少 2")
+    if kind not in ("linear", "circular"):
+        raise SwError("BAD_REQUEST：kind 只能是 linear / circular")
+    feat = find_feature(doc, feature)
+    if feat is None:
+        raise SwError(f"NO_ACTIVE_DOC：找不到特征 {feature!r}")
+    _clear_selection(doc)
+    if not _select(feat):
+        raise SwError("COM_ERROR：选不中种子特征")
+    method = "FeatureLinearPattern2" if kind == "linear" else "FeatureCircularPattern2"
+    total_angle = float(angle_deg) if (kind == "circular" and not equal_spacing) else float(angle_deg) * float(count)
+    if kind == "linear":
+        args = (int(count), float(spacing_mm) * MM, False, False,
+                False, False, False, False,
+                False, False, False, False, False,
+                bool(geometry_pattern), False, False)
+    else:
+        args = (int(count), float(angle_deg) * MM,
+                0.0, 0.0, 0.0,
+                False, False, False, False, False,
+                bool(geometry_pattern), False, False, False, False)
+    try:
+        created = _value(doc.FeatureManager, method, *args)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(f"COM_ERROR：{method} 调用失败（{exc}）") from exc
+    if created is None:
+        raise SwError(f"COM_NULL：{method} 没生成阵列")
+    try:
+        total = int(_value(created, "GetInstancesCount"))
+    except Exception:  # noqa: BLE001
+        total = int(count)
+    return {
+        "op": "pattern",
+        "name": str(_value(created, "Name")),
+        "method": method,
+        "feature": feature,
+        "kind": kind,
+        "count": total,
+    }
+
+
+def fillet(doc, edges, radius_mm) -> dict[str, Any]:
+    """圆角：edges 为边中点 [x,y,z] 数组。"""
+    _require_part(doc, "圆角")
+    if not edges:
+        raise SwError("BAD_REQUEST：edges 不能为空")
+    if float(radius_mm) <= 0:
+        raise SwError("BAD_REQUEST：radius_mm 必须为正")
+    _clear_selection(doc)
+    picked = []
+    for p in edges:
+        pt = [float(v) for v in p][:3] + [0.0] * (3 - len(p[:3]))
+        ray = [pt[0] - 0.001, pt[1] - 0.001, pt[2]]
+        try:
+            ok = bool(_value(doc.SelectionManager, "SelectByRay",
+                             ray[0] * MM, ray[1] * MM, ray[2] * MM,
+                             1.0, 0.0, 0.0,
+                             1, False, 1, None, 0,
+                             0.5, False))
+        except Exception:  # noqa: BLE001
+            break
+        if ok:
+            try:
+                picked.append(_value(doc.SelectionManager, "GetSelectedObject6", -1, 0))
+            except Exception:  # noqa: BLE001
+                pass
+    if not picked:
+        raise SwError("COM_ERROR：一条边都没选中（SelectByRay 打不中）")
+    try:
+        feat = _value(doc.FeatureManager, "FeatureFillet3", 2, float(radius_mm) * MM,
+                      int(len(picked)), picked, 0, 0, 0, 0, 0, 0, 0, 0)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(f"COM_ERROR：FeatureFillet3 失败（{exc}）") from exc
+    if feat is None:
+        raise SwError("COM_NULL：圆角没生成")
+    return {"op": "fillet", "name": str(_value(feat, "Name")), "radius_mm": float(radius_mm)}
+
+
+def chamfer(doc, edges, width_mm, angle_deg=45.0) -> dict[str, Any]:
+    """倒角：edges 为边中点 [x,y,z] 数组。"""
+    _require_part(doc, "倒角")
+    if not edges:
+        raise SwError("BAD_REQUEST：edges 不能为空")
+    if float(width_mm) <= 0:
+        raise SwError("BAD_REQUEST：width_mm 必须为正")
+    _clear_selection(doc)
+    picked = []
+    for p in edges:
+        pt = [float(v) for v in p][:3] + [0.0] * (3 - len(p[:3]))
+        ray = [pt[0] - 0.001, pt[1] - 0.001, pt[2]]
+        try:
+            ok = bool(_value(doc.SelectionManager, "SelectByRay",
+                             ray[0] * MM, ray[1] * MM, ray[2] * MM,
+                             1.0, 0.0, 0.0,
+                             1, False, 1, None, 0,
+                             0.5, False))
+        except Exception:  # noqa: BLE001
+            break
+        if ok:
+            try:
+                picked.append(_value(doc.SelectionManager, "GetSelectedObject6", -1, 0))
+            except Exception:  # noqa: BLE001
+                pass
+    if not picked:
+        raise SwError("COM_ERROR：一条边都没选中（SelectByRay 打不中）")
+    try:
+        feat = _value(doc.FeatureManager, "FeatureChamfer", float(width_mm) * MM,
+                      float(angle_deg), int(len(picked)), picked, 0, 0, 0)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(f"COM_ERROR：FeatureChamfer 失败（{exc}）") from exc
+    if feat is None:
+        raise SwError("COM_NULL：倒角没生成")
+    return {"op": "chamfer", "name": str(_value(feat, "Name")),
+            "width_mm": float(width_mm), "angle_deg": float(angle_deg)}
+
+
+def shell(doc, faces, thickness_mm, outward=False) -> dict[str, Any]:
+    """抽壳：faces 为要移除的面中心 [x,y,z] 数组；空数组=封闭抽壳。"""
+    _require_part(doc, "抽壳")
+    if float(thickness_mm) <= 0:
+        raise SwError("BAD_REQUEST：thickness_mm 必须为正")
+    _clear_selection(doc)
+    if faces:
+        picked = []
+        for p in faces:
+            pt = [float(v) for v in p][:3] + [0.0] * (3 - len(p[:3]))
+            try:
+                ok = bool(_value(doc.SelectionManager, "SelectByID2",
+                                 f"{pt[0]:.6f},{pt[1]:.6f},{pt[2]:.6f}", "FACE",
+                                 pt[0] * MM, pt[1] * MM, pt[2] * MM,
+                                 False, 0, None))
+            except Exception:  # noqa: BLE001
+                break
+            if ok:
+                try:
+                    picked.append(_value(doc.SelectionManager, "GetSelectedObject6", -1, 0))
+                except Exception:  # noqa: BLE001
+                    pass
+        if not picked:
+            raise SwError("COM_ERROR：一个面都没选中（面中心坐标不在实体上）")
+        try:
+            feat = _value(doc.FeatureManager, "InsertFeatureShell",
+                          float(thickness_mm) * MM, bool(outward), int(len(picked)), picked)
+        except Exception as exc:  # noqa: BLE001
+            raise SwError(f"COM_ERROR：抽壳失败（{exc}）") from exc
+    else:
+        try:
+            feat = _value(doc.FeatureManager, "InsertFeatureShell",
+                          float(thickness_mm) * MM, bool(outward), 0, [])
+        except Exception as exc:  # noqa: BLE001
+            raise SwError(f"COM_ERROR：封闭抽壳失败（{exc}）") from exc
+    if feat is None:
+        raise SwError("COM_NULL：抽壳没生成")
+    return {"op": "shell", "name": str(_value(feat, "Name")),
+            "thickness_mm": float(thickness_mm), "outward": bool(outward)}

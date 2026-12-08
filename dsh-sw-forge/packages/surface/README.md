@@ -1,4 +1,4 @@
-# dsh-sw-forge-surface
+﻿# dsh-sw-forge-surface
 
 SolidWorks 曲面，给 DeepSeek Harness 用。系列里的第二包。
 
@@ -25,8 +25,8 @@ SolidWorks 曲面，给 DeepSeek Harness 用。系列里的第二包。
 
 ```powershell
 cd E:\DevTools\dsh\profiles\desktop
-npm install D:\DSH-MODELING\dsh-sw-forge\packages\core
-npm install D:\DSH-MODELING\dsh-sw-forge\packages\surface
+npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\core
+npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\surface
 ```
 
 ---

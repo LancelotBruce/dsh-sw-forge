@@ -277,6 +277,8 @@ def mesh_info(args):
 
     依赖的是文件格式，不依赖 SW 导入行为——SW2024 导入的 MacroFeature 拿不到
     body，但 STL 文件本身什么版本都能解。
+
+    SW 连接是可选的：没开 SW 或没活动文档时，只返回 STL 自身的统计，solidBodies/solidBox 缺失。
     """
     path = _abs_path(_need(args, "path"))
     if not os.path.isfile(path):
@@ -286,21 +288,27 @@ def mesh_info(args):
 
     stl = _parse_stl(path)
 
-    sw = _sw(args)
-    doc = _target_doc(sw, args)
-    solids = _solid_list(doc)
-
-    return {
+    data = {
         "ok": True,
         "path": path,
         "format": stl["format"],
         "facets": stl["facets"],
         "vertices": stl["vertices"],
         "box": stl["box"],
-        "doc": sw_com.doc_title(doc),
-        "solidBodies": len(solids),
-        "solidBox": _union_box([s["box"] for s in solids]),
     }
+
+    # SW 部分是可选的：mesh_info 主要是拿 STL 基准，不该因为 SW 没开就整个失败
+    try:
+        sw = _sw(args)
+        doc = _target_doc(sw, args)
+        solids = _solid_list(doc)
+        data["doc"] = sw_com.doc_title(doc)
+        data["solidBodies"] = len(solids)
+        data["solidBox"] = _union_box([s["box"] for s in solids])
+    except Exception as exc:  # noqa: BLE001
+        log("mesh_info SW 部分跳过: %s" % exc)
+
+    return data
 
 
 def mesh_to_surface(args):

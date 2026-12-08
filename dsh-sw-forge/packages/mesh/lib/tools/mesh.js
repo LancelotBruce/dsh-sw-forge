@@ -101,45 +101,6 @@ export function makeMeshTools({ call }) {
   }))
 
   tools.push(defineTool({
-    name: 'sw_mesh_to_surface',
-    description:
-      '【已封存】网格拟合成曲面（SurfaceFromMesh）。本机 SW2024 所有参数组合返回 -1，' +
-      '这条路径需要 SW2022 及以下版本。不要再试，直接改用 sw_mesh_info + sw_mesh_compare 走文件解析验收。',
-    parameters: {
-      type: 'object',
-      properties: {
-        mesh: { type: 'string', description: '网格体名；留空表示零件里全部网格体' },
-        surfaceType: {
-          type: 'string',
-          enum: ['auto', 'plane', 'cylinder', 'cone', 'sphere', 'torus', 'bsurf'],
-          description: '期望的曲面类型，默认 auto',
-        },
-        tolerance: { type: 'number', description: '拟合容差 mm，默认 0.2' },
-        extend: { type: 'number', description: '曲面外延尺寸 mm，默认 0' },
-        doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
-      },
-      additionalProperties: false,
-    },
-    output: textOnly,
-    timeoutMs: 300_000,
-    async execute(args, exec) {
-      try {
-        const d = await call('mesh_to_surface', args, exec)
-        const lines = [
-          `拟合完成: 处理 ${d.processed ?? 0} 个网格体`,
-          `生成曲面体: ${d.surfaceBodies ?? 0} 个`,
-        ]
-        if (d.errorCode !== undefined && d.errorCode !== 0) lines.push(`SW 返回错误码: ${d.errorCode}`)
-        if (d.note) lines.push(d.note)
-        lines.push('下一步用 sw_surf_stitch 缝起来，再 sw_surf_thicken 加厚成实体。')
-        return { text: lines.join('\n') }
-      } catch (error) {
-        return failure(error)
-      }
-    },
-  }))
-
-  tools.push(defineTool({
     name: 'sw_mesh_compare',
     description:
       '逆向验收：STL 文件（纯 Python 解）的包围盒 vs 活动文档实体包围盒，给出三个方向的偏差。' +

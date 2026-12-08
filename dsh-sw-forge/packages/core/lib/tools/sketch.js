@@ -1,0 +1,95 @@
+/**
+ * sw_forge_sketch_face：在实体面上画草图（补齐清单 2.1）。
+ *
+ * 与 sw_forge_build 的 sketch 步骤的区别：那个只能画在 front/top/right 基准面上，
+ * 这个能画在任意实体面上（顶面、孔壁面、回转面……），孔位/筋位/异形定位都靠它。
+ *
+ * 坐标：entities 里的点一律给模型空间 [x,y,z] mm；Python 侧用
+ * ISketch.ModelToSketchTransform 换算成草图局部坐标再画——不换算的话，
+ * top 面上 [x,0,z] 的点会全挤成一条线，SW 静默丢弃空草图。
+ */
+
+import { defineTool } from '../registry.js'
+import { textOnly, failure } from './common.js'
+
+export function makeSketchTool({ call }) {
+  return defineTool({
+    name: 'sw_forge_sketch_face',
+    description:
+      '在实体面上画草图并退出（画完直接可拉伸/切除）。' +
+      '定位面：给 face_point_mm（模型空间 [x,y,z] mm，距面最近的点胜出）' +
+      '或 face_normal（法向量，点积 > 0.98 过滤），二选一。' +
+      'entities 与 sw_forge_build 的 sketch 步骤同款：' +
+      'line/centerline/rectangle/circle/arc/polyline/point，点一律是模型空间 mm。' +
+      '返回草图名（中文模板下叫「草图N」），后续 extrude/cut 不传 sketch 就会用它。',
+    parameters: {
+      type: 'object',
+      properties: {
+        face_point_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '模型空间 [x,y,z] mm，选面时用（距面最近的点胜出）',
+        },
+        face_normal: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '法向量，选面时用（与面法向点积 > 0.98 的面胜出）',
+        },
+        entities: {
+          type: 'array',
+          description: '草图图元，至少一个；点一律模型空间 mm',
+          items: {
+            type: 'object',
+            properties: {
+              type: {
+                type: 'string',
+                enum: ['line', 'centerline', 'rectangle', 'circle', 'arc', 'polyline', 'point'],
+              },
+              from: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+              to: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+              through: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+              corner: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+              opposite: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+              center: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+              diameter: { type: 'number', description: '圆直径 mm' },
+              radius: { type: 'number', description: '圆半径 mm（与 diameter 二选一）' },
+              points: {
+                type: 'array',
+                items: { type: 'array', items: { type: 'number' }, minItems: 2, maxItems: 3 },
+                description: 'polyline 折点，按顺序',
+              },
+              closed: { type: 'boolean', description: 'polyline 是否自动闭合，默认 true' },
+            },
+            required: ['type'],
+          },
+        },
+        doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
+      },
+      additionalProperties: false,
+      anyOf: [
+        { required: ['face_point_mm'] },
+        { required: ['face_normal'] },
+      ],
+    },
+    output: textOnly,
+    timeoutMs: 60_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('sketch_face', args, exec)
+        const lines = [
+          `面上草图: ${d.name}`,
+          `面中心: (${d.face_center_mm.map((v) => Math.round(v * 100) / 100).join(', ')})`,
+          `面法向: (${d.face_normal.map((v) => Math.round(v * 100) / 100).join(', ')})`,
+          `图元: ${JSON.stringify(d.entities)}`,
+        ]
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  })
+}

@@ -1,0 +1,77 @@
+# -*- coding: utf-8 -*-
+"""
+回放：录制下来的流水账怎么读出来。
+
+  journal       读一个 run 的时间线（可按 tail / since / 只看某个 op 收窄），
+                同时给出按"段落"汇总的结果（每一轮新建到关闭做了多少事）
+  journal_mark  在当前 run 里打一个人工标记（"从这里开始做杯子"）
+
+录制本身不在这里：它钉在 forge_server 的 op 派发点上（py/recorder.py），
+所以哪怕 agent 忘了开录，流水账也在。这两个 op 只负责"事后看"。
+
+为什么不把读法做成一条命令完事：回放有两种问法——
+  · "刚才这几步干了什么" → 时间线，按条读；
+  · "这一轮建了几个件、几步、存哪了、关了没" → 段落汇总。
+两种口径差得远，硬塞进一个字段会让模型每次都得自己剥。
+"""
+
+import os
+
+import recorder
+from sw_forge_runtime import _need
+
+
+OPS = {}
+
+
+def op(func):
+    OPS[func.__name__] = func
+    return func
+
+
+def _empty_run_payload(args, error: str):
+    """没录制文件时的回包：不抛错，让模型知道"还没记录"而不是"工具坏了"。"""
+    return {
+        "ok": True,
+        "run": "",
+        "path": "",
+        "bytes": 0,
+        "total": 0,
+        "records": [],
+        "summary": {"segments": [], "records": 0},
+        "runs": [],
+        "notes": [error],
+        "logDir": recorder.log_dir(),
+        "enabled": recorder.enabled(),
+    }
+
+
+@op
+def journal(args):
+    """读流水账。默认给最近一个 run 的最后 40 条。"""
+    tail = int(args.get("tail") or 40)
+    since = int(args.get("since") or 0)
+    only = str(args.get("only") or "").strip()
+    run = str(args.get("run") or "").strip()
+
+    if not recorder.enabled():
+        return _empty_run_payload(args, "录制被关了（环境变量 SW_FORGE_LOG=0）")
+    try:
+        data = recorder.read(run=run, tail=tail, since=since, only=only)
+    except recorder.IOException as exc:
+        return _empty_run_payload(args, str(exc))
+    data["logDir"] = recorder.log_dir()
+    data["enabled"] = True
+    return data
+
+
+@op
+def journal_mark(args):
+    """在流水账里插一条标记，方便之后回看"这一段是在干什么"。"""
+    note = str(_need(args, "note")).strip()
+    if not recorder.enabled():
+        return {"ok": True, "enabled": False, "notes": ["录制被关了（SW_FORGE_LOG=0），标记没落地"]}
+    result = recorder.record_mark(note, {"op": "journal_mark"})
+    result["enabled"] = True
+    result["logDir"] = recorder.log_dir()
+    return result

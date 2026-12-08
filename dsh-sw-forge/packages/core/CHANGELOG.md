@@ -2,6 +2,335 @@
 
 格式大致照 Keep a Changelog，版本号用语义化：补丁号修 bug，次版本号加工具，主版本号改协议。
 
+**版本纪律：版本号跟着验收走，不跟着改代码的节奏走。** 凡是尚未在真实会话里验收过的改动，
+一律并进当前未发布的那个版本，不另开新号；修掉自己上一轮引入的 bug，也不单独立版本。
+只有用户实际用过一轮、确认这批可以了，才抬号。
+
+> **版本口径（2026-12-09）**：五个包统一记 `0.1.2`（对外版本）。此前过程号 core `0.3.0` / feature `0.4.0` / surface·mesh·param `0.2.0` 只作历史，见下文各节。
+
+---
+
+## [未发布] - 2026-12-09
+
+dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸）+ 五个重复 op 摘除 + 桥超时自愈。
+
+### 新增
+
+**草图尺寸（`sw_forge_dimension`，工具名同 op `dimension`）**
+
+- **自动标注（新）**：`AutoDimension2` 基准线法——竖线 `Select3(append=False, Mark=2)`、横线 `Select3(append=True, Mark=4)`，再 `AutoDimension2(1,1,-1,1,-1)`；`rv=0` 时返回 `created`（本次新建的尺寸，如 `D1@草图1 = 40 mm`）与 `mark`（`return_code` / `code` / `baseline`）
+- 参数 `annotate=false` 则只读核对；标注失败自动回落只读路径，不假成功
+- 核对部分：段长 `a_len_mm` / `b_len_mm`、净间隙 `x_gap_mm` / `y_gap_mm`、回读已有 `dims`、可选 `expect_mm`（±0.05 mm）判 `pass` / `matched`
+- 新增辅助：`_display_dims`（遍历特征树收尺寸）、`_empty_callout`（`VT_DISPATCH` 空值）、`_match_segment`（两端点都对上）、`_autodimension_baseline`（先选中草图特征再进草编 → 选基准线 → 标注 → 退草编）
+
+**限制（已写进工具说明）**：一次调用只稳定产出 1 个基准尺寸，第二方向二次调用被 SW 判"已完成"跳过；要第二个方向需宏或界面手工。
+
+### 变更
+
+- `hole / pattern / fillet / chamfer / shell` 五个 op 从 `ops_doc.py` 摘除 `@op` 注册（实现仍留 `sw_com`，需要时加回装饰器即可）。这五个与 feature 包 `sw_feat_hole / sw_feat_pattern / sw_feat_fillet / sw_feat_chamfer / sw_feat_shell`（0.4.0 已实机验收）重复，core 这份从未进过 DSH 会话。core op 17→12，桥总 op 14（含 log 2），对外统一走 feature 包
+- `sw_com.dimension` 签名加 `annotate`，返回体加 `created / mark`；`ops_doc.dimension` 透传
+
+### 修复
+
+- `lib/bridge.js`：`request` 超时原来只 `pending.delete(id)` + reject，不杀子进程——那个 op 还堵在 COM 里，Python 主循环不再读 stdin，后续请求全滞在管道，桥等于永久报废直到重启 DSH。现在超时即 `close()`：杀进程 + 把在途请求全按 `BRIDGE_RESET` 拒掉，下一次 `request` 自动起新桥
+- `sw_com._watchdog_dialogs`：由 `ISldWorks.GetUserWindowWindows()` + `win.Close()`（走 COM，SW 主线程被模态框卡住时自身也会卡）改为纯 Win32 `EnumWindows + GetClassNameW/GetWindowTextW + PostMessage(WM_CLOSE)`，只动类名 `#32770` 且标题带"错误/Error"的框，避免误关主窗口
+
+### 实测记录（SW 2024 SP0.1，无人值守）
+
+| 路径 | 结果 |
+|---|---|
+| `doc.AddDimension2`（退出草图 / 草编态） | 选择被 `InsertSketch` 清空，0.0s 返回 None |
+| `SketchManager.AddAlongX/YDimension`（草编态 + 两段 Select2） | 锁死主线程，无弹框，connect 无响应，只能强杀 SLDWORKS |
+| `ISketch.AutoDimension`（不带基准线 Mark） | 同上，锁死 |
+| **`ISketch.AutoDimension2` + 竖线 mark=2 / 横线 mark=4** | **rv=0，0.03–0.1s 生成 `D1@草图1 = 40.0`，不锁死（现方案）** |
+| 参数矩阵：选 4 段 / `Scheme(2,2)` / 含 0 的 Scheme | rv=12 / 出 0.0 值 / rv=1，均不可用；**只有 Scheme(1,1) + 1 竖 1 横成功** |
+| 全链路（直连 / 桥） | 直连 2.92s、桥 2.59s 生成 `created`；只读回退 1.26s；体积 8000、bbox 40×20×10 |
+| 第二方向：换另一对基准线再调 | rv=0 但不新增（SW 判"已完成自动标注"跳过）；换两条水平线（都 mark=4）→ rv=12 |
+| 宏通道 `RunMacro2`（试过但未采纳） | 0.04s 起跑、宏能进草编，但 SWBasic 内 `ActiveSketch`/`GetSketchSegments` 报"运行时错误 13 类型不匹配"；错误框只能给「结束」发 `BM_CLICK` 才退。结论：不依赖宏 |
+
+---
+
+## [0.3.0] - 2026-12-07
+
+文档生命周期闭环（关文档 + 归属簿 + 先存后关）+ 连续新建拦截 + "改已有模型优先"的引导层。
+
+三个起因。其一，真机事故：测试会话 10 分钟堆出 12 个文档，全是"新建后马上建模"的实体件，
+0.2.0 的两档口径（空壳 ≥3、总数 ≥25）全放行——每轮都 build 出实体，空壳档永远不触发，
+总数又凑不到 25。其二，`assets/plans/dsh-sw-forge-文档生命周期-分析.md` 的结论：
+工具链里**根本没有"关文档"这个动作**，一次建模 = 一个文档，`save` 只是给文档起了名、
+不释放内存，于是文档只增不减，一停一个零件约 1.6 GB。守卫只会拒绝、不会回收，
+而拒绝文案让 agent "先关文档"——agent 手里却没有关的工具。其三，关文档也不能随便关：
+用户的建模习惯是"改完就存、存了才关"，不存就关等于把刚做的活丢掉。
+
+### 新增
+
+**关文档（`sw_forge_close`，第 10 个工具 / 第 10 个 op）**
+
+- 默认**先保存、再关闭**，三步，任一步失败就放弃关闭：
+  1. `GetSaveFlag()` 判有没有未保存改动
+  2. 已命名 → `Save2(0)` 原地存；未命名 → `Extension.SaveAs` 存到 `saveAs` / `outDir`（带时间戳）
+  3. 回读 `GetSaveFlag()` 确认已转 `False`，再 `CloseDoc(现读标题)`
+- 「存不上就不关」是硬语义：`_save_before_close` 失败时文档留在打开状态，
+  在 `failed[]` 里给"没保存，所以没关：<原因>"，绝不继续往下关
+- 未命名文档的落盘目标：`saveAs` 参数 > `outDir` / `<清洗标题>-<时间戳>.SLDPRT`；
+  标题按 Windows 非法字符清洗；目标已存在报 `FILE_EXISTS`，不覆盖
+- 参数 `save`（默认 true）/ `saveAs` / `outDir` / `doc` / `all` / `untitled` / `force`；
+  只有显式 `save:false` 才走丢弃路径
+- 返回每个 closed 项带 `saved` 与 `savedPath`；另有 `failed` / `remaining` /
+  `memoryMb{before,after,freed}`，关完 `sleep 1.5` 再回读（SW 释放内存有 1~2 秒延迟）
+- **标题必须现读**：`SaveAs` 之后标题会变，拿旧标题调 `CloseDoc` 是静默空操作，不报错也不关
+- **`IModelDoc2.Close()` 会打死 SLDWORKS，已封**。只能用 `ISldWorks.CloseDoc(title)`；
+  `swDoNotPromptSaveDoc` 在本机 SW2024 的 `swUserPreference*_e` 里根本不存在
+  （771 + 611 + 217 项逐项扫过），"临时关弹框开关"这条路走不通——只能自己先把内容存好
+
+**归属簿（`OWNED`）与自动回收（`_reclaim`）**
+
+- `OWNED` 记录本桥 `new` / `open` / `save` / `build` 过的文档：标题、路径、创建序号、最后动它的 op。
+  有路径用 `normcase(abspath)` 做键，无路径用 `untitled:<标题>`；`SaveAs` 之后键从
+  `untitled:` 迁到路径（实测走通）
+- 安全性靠归属簿而不是靠猜：不带参数时只关"本桥建的 + 未落盘"的；点名关别人的要
+  `force: true`，否则报 `NOT_MINE`。落盘的、用户手开的一律不碰
+- `_reclaim()` 只在守卫触线时被调用，**先存后关**：回收前判 `_doc_solid_count > 0` 或 dirty，
+  有内容就先 `_auto_save_untitled()` 落盘，存成功才关；真正的空壳（零实体、无改动）
+  只清内存、不产文件。存不上就跳过它，不关
+- 落盘目录 `$SW_FORGE_RECLAIM_DIR`（默认 `D:\DSH-MODELING\work\out`）；
+  日志报"关掉了 X, Y；先存了 N 个"
+- 守卫 `_guard_new` 触线时**先尝试自收再判定**：空壳档若收完低于上限就直接放行；
+  拒绝文案给出可执行下一步（"直接在它上面接着 build / save 再 close"），并带"已自动收回 N 个"
+
+**信息层**
+
+- `sw_forge_status` / `sw_gate_census` 增加文档面板：`documents[]`（title / path / type / solids /
+  dirty / mine / op）、`docCount`、`mine`、`memoryMb`（`GetProcessMemoryInfo` 读 `PrivateUsage`）
+- `status` 把 census 包在 try 里，失败只加 `censusError` 不让 status 整体挂
+
+**守卫第三档：连续新建（`DOC_BUDGET_REPEAT_NEW`）**
+
+- 会话级计数：连续 `new` 成功 ≥2 次后，下一次 `new` 直接拒绝（第 3 个起拦；
+  `sw_forge_new` 的 `maxNewDocs` 参数可调，默认 2）
+- `open` / `save` 成功即复位——"打开原模型改"正是要引导的路径，open 一次不该罚下一次 new
+- 拒绝消息点名活动文档，提示 open 那个文件接着改或先 save；`force=true` 单次豁免
+- 计数存桥进程内存，重启即复位；SW 侧未保存文档不受影响（总数档继续兜底）
+
+**引导层（治本）**
+
+- GUIDE 新增"建模原则：改已有模型优先"段：`sw_forge_open` 打开已有文件增量修改，
+  `sw_forge_new` 只用于确实需要全新零件
+- GUIDE 的造零件顺序改为 `new → build → inspect → save → close`，并写明"一个零件约 1.6 GB"
+- `sw_forge_new` 描述同步改写；`sw_gate_census` 增加 `active`（活动文档标题）
+- `sw_forge_build` 的 `sketch` 参数描述去掉 `"Sketch1"` 误导——中文模板的草图叫「草图1」，
+  不传最省事
+
+### 修复
+
+- **`Save2` 返回的是错误码不是布尔**：`0` 才是成功。原来的 `save` op 写
+  `bool(_value(doc, "Save2", 0))`，成功时 rc=0 被当成 `False`，于是**每次原地保存都误报
+  `SAVE_FAILED`**。抽出 `sw_com.save_in_place()` 统一处理：先看 rc，再回读脏标记，
+  两道都过才算成功。这个 bug 只在成功路径上出错，测失败分支永远发现不了
+- `sw_com.close_document()` 增加 `discard` 参数，让"存过再关"的调用方可以不清脏标记
+
+### 修复
+
+**`draft_deg` 静默空操作（真机建模杯子时暴露）**
+
+- `FeatureExtrusion3` 的第 8 个参数 `Dchk1`（"draft outward" 开关）原先恒传 `False`，
+  SW 只在它为 True 时才应用 `DraftAngle1`——于是 `draft_deg` 传什么都等于没传。
+  真机对照实测：八棱柱 R30 拉伸 90mm，带 6.34° draft 与不带 draft 的体积完全相同
+  （都是 407293.5），三个独立文档几何一模一样
+- `_extrusion_args` / `_cut_args` 改为 `dchk1 = draft_deg != 0.0`。修复后正角度
+  （远离草图方向收窄）与负角度（远离草图方向放宽，即"上宽下窄"）都真正生效：
+  R30 拉伸 90mm，-6.34° 体积 274019.5（xz±32.84），-12.7° 体积 343662.2（xz±39.82）
+- 杯子建模（杯身上宽下窄八棱锥台 + 同心同角拔模内腔）借此落地：杯口外接圆 R40、
+  底 R30、径向壁厚 4.33mm 全程均匀、底板 4mm；把手为 right 面半圆环（外 R25 内 R15）
+  沿 x 拉伸 40mm 穿过杯身侧面
+
+**`reverse` 仍是空操作 + `Dang1` 单位错（2026-12-08 建正八面体时暴露）**
+
+0.3.0 那次只修了 `Dchk1`，`reverse` 与拔模角单位这两个坑还在，且都只在"需要真方向/真角度"
+时才现形——建八面体正好两个都要：
+
+- `FeatureExtrusion3` 的方向参数是 **`Dir`（第 3 位）**，不是 `Flip`（第 2 位）。单变量消融
+  （front 菱形截面 d=35、blind 35mm）：`Flip=F` 与 `Flip=T` 的体积、z 范围**完全相同**
+  （85750 mm³、[0,35]）；把 `Dir` 换 True 才变成 [-35,0]。`_extrusion_args` / `_cut_args`
+  里 `reverse` 一直填在 `Flip` 位上，所以 0.1.0 起 `reverse` 传什么都没用
+- `Dang1` 要**弧度**。原先直接把 `draft_deg` 传进去，45° 被当成 45 弧度。同一消融里
+  45° 拔模得到 V=20211.47、z 到 24.75（正好在内切半径收成尖顶）——看着"生效了"，
+  其实是错锥，正是这种"错得很像对的"最容易过关
+- 两处都改为 `math.radians(draft_deg)` 与 `single, False, reverse`。回归（公开 API `sw.extrude`）：
+  `reverse=False` → z[0,35]；`reverse=True` → z[-35,0]（体积同为 85750）；
+  `draft=0` → 85750，`draft=10` → 66144.42（拔模真收窄了）
+
+**正八面体作为这套参数的端到端验收**
+
+d=35 的正八面体用"front 菱形草图 + mid_plane 拉伸 2d + 拔模 atan(1/√2)=35.264390°"一次成型：
+
+| 量 | 实测 | 理论 | 偏差 |
+|---|---|---|---|
+| 体积 | 57166.6667 mm³ | (4/3)d³ = 57166.6667 | -0.00000% |
+| 表面积 | 8487.0490 mm² | 2√3·a²（a=d√2=49.4975） | -0.00000% |
+| bbox | [-35,-35,-35] → [35,35,35] | 各向 ±d | 命中 |
+
+存盘 62677 bytes，`D:\DSH-MODELING\tests\samples\octa\octahedron.SLDPRT`。**关掉内存文档后从磁盘
+`OpenDoc6` 重开，体积/表面积/bbox 三项仍是上表数值**——几何在文件里，不只在内存。
+
+### 2026-12-08 定论：历史"关空件后真件消失"是连错 pid，不是 `CloseDoc` 连坐
+
+受控消融：双实例（8052/1968）下同进程 `GetActiveObject('SldWorks.Application')` 永远绑最近启动的实例——新起 pid=26628 后 `connect()` 仍返回旧实例 pid=1968 的文档集；在正确 pid 下关一个 v==0 空件后其它真件仍 `same_document=True`、文档数仅 4→3，只少目标空件。`sw_com.py` 顶部注释第 11 条已据此改写：旧"CloseDoc 连坐同进程其它文档"为误判，第 12 条给出多实例 pid 切换判据。脚本开头必须打印 pid 与 ROT 全部 `SolidWorks_PID_*`，拿到"文档数 0"先怀疑连错实例而非文档丢失。
+
+### 决策记录：为什么一开始写成"清脏标记后丢弃"
+最初的实现是 `SetSaveFlag()` 清脏标记 → `CloseDoc`，理由是"不弹框、能腾内存"。
+它确实做到了这两点（实测在空壳与实体件上都不弹框，单次 292 ~ 356 ms），
+但代价是把没存的活静默丢掉，而且守卫回收会把刚 build 完、还没落盘的实体件直接关掉。
+用户一句「肯定要自动保存的。保存了再关。人的建模思路也是这样的」把这层点破了。
+教训记在 `lessons/2026-12-07-文档生命周期闭环.md`：**"清干净再关"和"存好再关"是两回事**，
+只解决前者，等于把丢数据的风险藏起来了。
+
+### 验证
+
+- 离线：3 个 py `py_compile`、5 个 js `node --check` 全过；
+  连续新建拦截单测（默认上限 2、`maxNewDocs` 覆盖、非法值退回默认）、open/save 复位语义
+- 生命周期闭环（`trash/lifecycle.jsonl`，七步）：
+  `new` → `build`（front 矩形 40×30，extrude 10，不传 sketch）→ 体积
+  **11999.999999999998 mm³**、表面积 **3799.9999999999995 mm²**、bbox
+  `[-20,-15,0] → [20,15,10]` → `save`（67846 bytes）→ 标题变 `lifecycle-test.SLDPRT`
+  且归属键迁移成功 → `close {"all":true}` 关掉它 → **内存 3102 → 2867 MB，回收 235 MB** →
+  `status` 确认 docCount 2、mine 0
+- 先存后关三态（`trash/closetest.jsonl`，9 条请求走真实 op 派发）：
+  - **已命名 + dirty**：`save_in_place` 前 dirty=True、90366 B → 后 dirty=False、mtime 变；
+    随后 `close` 返回 `saved:true` / 原路径，内存 2654 → 2492 MB（回收 162 MB）
+  - **未命名 + dirty**：`close {outDir}` → 落盘 `零件8-20261207-033347.SLDPRT`
+    （**68353 B**），`saved:true`，回收 51 MB
+  - **`save:false`**：`saved:false`，out 目录**文件数不增**（1 → 1），回收 143 MB
+- 守卫回收（`trash/reclaimtest.jsonl`）：连建两个实体件后第 3 次 `new` 被拒
+  `DOC_BUDGET_REPEAT_NEW`，日志 `守卫回收（连续新建超限）：关掉了 零件10-…, 零件11-…；先存了 2 个`，
+  两个文件落在 `reclaimed/`（67951 B / 67305 B），SW 里只剩用户自己的 零件1
+- 负向：归属簿为空的新进程里 `close` 不带参数返回"没有需要关的文档"，
+  未触碰 `mine:false` 的两个文档——归属闸生效
+- 跨越进程的负向：另起 Python 进程去关上一个进程建的文档，必然 `NOT_MINE`。
+  归属簿是进程内内存态，这是刻意的安全边界，不是 bug
+- 真机工具链：`sw_forge_new` → `sw_forge_build`（9584 ms，体积核对一致）→ 落盘后关闭，
+  文件 68063 B，`saved:true`
+
+### 同日追加：`view` 改成"四视角看板"（未验收，仍在 0.3.0 名下）
+
+起因：选择层和特征工具还没落地，图和体积是目前唯一能判断"做对了没"的证据，而原来的
+`view` 只出一张 **BMP**、视角取决于用户屏幕当时停在哪。DSH 视觉链（`vision_describe`）
+只吃 png/jpeg/webp/gif，BMP 直接被拒——这就是"看图看不了"的根因。
+
+**新模块 `py/shot.py`（不进 `OPS` 表，`shot` 不是 `ops_*` 前缀）**
+视角表 → `ShowNamedView2` → `SaveBMP` 抓图 → 量轮廓、贴边就退档 → 按轮廓裁背景、
+等比摆进格子 → 拼一张四格看板（标题 + 每格视角名 + 底部体积/表面积/包围盒）。
+`view` op 只剩薄封装，并在最前面加了 `SW_BUSY` 守卫。
+
+**三个真机坑（都在这台机器上实测，别再踩）**
+
+1. `ShowNamedView2` 的 Name 必须给 `"*Top"` / `"*Isometric"` 这种官方名字；只传 `ViewId`、
+   名字留空时视角"差一步"，俯视图里还留着一点透视。
+2. `ViewZoomtofit2` **不可靠**：返回成功，`Scale2` 几乎不动（1.5433 → 1.5656），模型照样
+   溢出画面右侧和底部。同理"量 fill → 折算 `Scale2`"的闭路也收敛不了：front 视角
+   `Scale2=1.0` 时 fill=0.417，把 `Scale2` 调到 0.8/0.6/0.45/0.33 后**完全量不到轮廓**。
+3. `ViewZoomout`/`ViewZoomin` 是有效的（6 次 Zoomout 把 `Scale2` 从 1.0 压到 0.335，
+   每档≈0.833），但 `ShowNamedView2` 会把 `Scale2` 复位成 1.0，所以顺序必须"先切视角、再取景"。
+
+**于是取景改走"两张图相减"**：同一视角先拍一张有零件的，再把实体 `HideBody`
+藏起来拍一张纯背景的，两张相减剩下的就是零件——背景渐变、白面白底、落影全部
+自动抵消（实测背景区差值 ≤6，实体区 P98=52、P99=66，阈值取 18 稳得很）。
+量到的轮廓既能判"占画面多少"，也能直接裁。取景的调节只有两个动作：
+占比超出 [0.40, 0.72] 就按"一档 = 视野 1.2 倍"算该缩几拍，轮廓贴到画面边缘
+就退一档重来（最多四轮）；最后按轮廓裁掉背景、等比缩进格子居中摆放。
+
+顺带记两条没用的路，别再试：
+- `ISwScene.FloorShadows`（`GetActiveConfiguration → GetScene`）**关得掉、
+  但画面不变**——实测开关前后 SaveBMP 的 md5 一模一样，所以落影只能靠裁剪躲，
+  不能靠关掉。
+- "按行取背景色再逐点比较"也不成立：SW 背景是**球面渐变**，同一行左右两端
+  和中间差 30 以上，这种判据会把半张图当成零件。
+
+**同时改的 Node 侧**：`sw_forge_view` 扩 `views/width/cols/annotate`，默认落
+`D:\DSH-MODELING\work\shots\look-<stamp>.png`，`mediaType` 从 `image/bmp` 改成 png/jpeg，
+返回文本追加一行"要文字结论再调 `vision_describe(paths:[...])`"；GUIDE 增 3 行。
+
+**已验证（Python 层，真机 SW 2024 SP0.1）**
+
+- 纯 PIL 单测：`parse_views` 中文别名/去重/未知视角报 `BAD_REQUEST`；`_compose` 中文不裁头切脚
+- 板件（120×80×10 拉伸 + Ø10 通孔切除）四视角：体积 **95214.6 mm³**、表面积 **23357 mm²**、
+  bbox **120×10×80**，与手算一致；出图 **7.4 s**、1400×1216
+- 圆柱（Ø40×60 拉伸）六视角 3 列：体积 **75398.2 mm³**（= π·20²·60），bbox **40×60×40**；
+  出图 **19.3 s**、1600×945（每视角多拍一张纯背景，慢在这一步）
+- 两张样图逐格看过：零件完整、居中、无落影干扰、无透视残留；四格/六格的抬头
+  另起一条，不再压在零件上
+
+**未验证**：`sw_forge_view`（Node → Python → 拼图 → 附件）还没在 DSH 真实会话里跑过；
+已装副本尚未同步本轮代码。这两步要等重启 DSH 后由实机会话确认。
+
+### 同日追加：录制（流水账 + 回放，未验收，仍在 0.3.0 名下）
+
+起因：用户要"把插件工作时的每一步都记录下来，从新建第一个零件开始，到完成建模后保存退出"。
+判据不止一条，所以录制不是"打点给别人看"，而是**自带读法**：事后得能回答
+"这一轮建了几个件、几步、体积多少、存哪了、关了没"，也得出事时回放到具体那一步。
+
+**录制钉在 op 派发点，不挂在某个工具上（`py/recorder.py` + `py/ops_log.py`）**
+
+- `forge_server.main()` 起进程时开一个 run，头一行 `session`（版本 / Python / op 数 / pid / cwd）
+- 主循环在 `record_event(op, args, reply, started)` 处无条件记一条 —— agent 忘了"开录"也照样有账，
+  因为根本没有"开录"这个动作。关掉只有一条路：env `SW_FORGE_LOG=0`
+- 回放两个 op：`journal`（`run` 子串 / `tail` / `since` / `only`）与 `journal_mark`（人工标记）
+- `journal` 的回包同时带 `summary.segments`：每段从 `new`/`open` 起，到 `close` 或 run 结束，
+  含 ops / steps / errors / saved / closed / volume / memFirst→memLast
+
+**三条口径（都是踩过才知道的）**
+
+1. **`build` 必须展开**：它一个 op 里藏了 N 个草图/拉伸，模型"做了几步"是按 step 算的。
+   展开成 1 条 op + N 条 step，step 上带 SW 回读的特征名（`草图1` / `凸台-拉伸1`），
+   来源是 `sw_com.build()` 返回的 `created[]`（按 `step` 序号对上）
+2. **被拦下的请求也要留痕**：`record_event` 放在守卫之后、回包已成形之后，
+   所以 `DOC_BUDGET_REPEAT_NEW` / `SW_BUSY` 这类失败同样占一行（`ok:false` + `code` + `msg`）。
+   "为什么被拦"本身就是复盘材料，只记成功的账等于把事故现场也一起删了
+3. **`journal` 记自己会变成"我读了 40 次"**：读流水账的两个 op 不写自己的 op 行；
+   `journal_mark` 的正文由 `record_mark` 写成 `mark` 行（带当时的文档快照），不重复记 op 行
+
+**其它落地细节**
+
+- 文件 `run-<YYYYmmdd-HHMMSS>-<pid>.jsonl`，目录 `$SW_FORGE_LOG_DIR`（默认 `D:\DSH-MODELING\work\logs`）；
+  单文件超 6 MB 换 `-b<n>` 续记，`seq` 延续不重置
+- 入参裁剪：`entities` / `points` / `contour` 等大数组只留 `{n, kinds}`；字符串截 120，
+  但 `path` / `saveAs` / `doc` 这类路径键放宽到 300（截了就没法复现）
+- `mem`（SW 进程内存）只在里程碑 op（`new/open/save/close/build/inspect/export/view`）上读：
+  它是跨进程查询，每个 op 都读会把 1 ms 的 op 拖成 20 ms
+- `doc` 快照是每条 op 后现读的（title / path / dirty / solids）；**`close` 成功时只记
+  `{open: N}`**——关完那一刻 `ActiveDoc` 可能还指着刚关掉的那个，记标题会张冠李戴
+- 所有录制异常一律吞掉并写 stderr：记录坏了不该把正事搞挂
+
+**Node 侧**：`sw_forge_log`（`view=timeline|summary`、`tail/since/only/run`）与
+`sw_forge_log_mark`；时间线的 op 行是 `#seq 时间 op 耗时 结果`，build 的 step 缩进成
+`└ 1. 草图 front 1 个图元（rectangle） → 草图1`；汇总按段列"几步 / 体积 / 存 / 关没关 / 内存"。
+GUIDE 增 1 行（"每步都自动有流水账，不用手动开录"）。
+
+**已验证（Python 层 + Node 渲染，真机 SW 2024 SP0.1，跑三轮）**
+
+- 端到端 17 行一份账：`new`(1.8 s) → `build`(6.9 s) → `mark` → `inspect` → 失败一步 → `view`(4.2 s)
+  → `save`(452 ms) → 被拒的 `new` → `close`，每行都对得上
+- `build` 成功那步：体积 **48000.0 mm³**、bbox **60×40×20**、特征 `草图1` / `凸台-拉伸1`，
+  与 60×40×20 手算一致；step 展开 2 行，特征名与 SW 特征树一致
+- 故意失败（圆草图 + `depth:-30`）：op 行 `ok:true` + `回滚 草图2`，step 2 行
+  `feature:"" ok:false`——**原子回滚下"整体成功、单步没落地"能被分开看见**
+- 守卫拦截（第 3 次连续 `new`）：`DOC_BUDGET_REPEAT_NEW` 与自动回收（关掉 `零件39`）
+  两件事都在账上；同一次被拒的请求 `ok:false` 有 `code`/`msg`
+- `close all:true save:false`：`res.closed=["零件40"]`、`doc.{open:2}`，标题对、剩下的数对
+- `journal_mark` 回包带真实 `seq`（#6）与 run id；`journal only=build` 只回 build 相关行
+
+**修掉的三个自伤 bug（都是这轮真机暴露的）**
+
+1. `ensure_run()` 把"文件还没被创建"当成"超限换文件"，刚出生的 run 直接带上 `-b17843` 后缀
+2. `close` 的 `res.closed` 原本整段塞了 ops 的字典列表，Node 渲染会变 `[object Object]`；
+   现在取标题列表 + `savedPath`
+3. 汇总把 `status` 也当段头，于是冒出"体积 0 mm³、仍开着"的假件；段头改认 `new`/`open`，
+   没有它们时由 `build/save/close/export/mesh_import/view` 起段
+
+**未验证**：`sw_forge_log` / `sw_forge_log_mark` 只在 Python 层与 Node 渲染函数上跑过
+（`makeLogTools` 用假 `call` 喂真 JSONL），**没进 DSH 真实会话**；6 MB 换文件的分支没实测；
+已装副本尚未同步本轮代码。
+
 ---
 
 ## [0.2.0] - 2026-12-06
@@ -65,7 +394,7 @@ SolidWorks 里堆出一排"零件 1、零件 2……"空壳（实测 9 → 41）
   不加重试——重试只会把问题埋得更深；`build` 的 stderr step 日志是定位手段
 - `param_equation` 的 `Add2` 拒绝方程式语法（带引号/不带引号均被拒），待对齐
   SW 方程式语法后重测
-- 截图路径仍写死 `D:\DSH-MODELING\shots\`，后续改成配置项
+- 截图路径仍写死 `D:\DSH-MODELING\work\shots\`，后续改成配置项
 
 ### 决策记录
 
@@ -79,6 +408,14 @@ gate 原本定位是"出判定"（干涉/几何/属性），但循环中的 agen
 `CloseDoc` 会弹"是否保存"，Python 进程直接挂住，比不回收更糟。安全回收需要先关
 `swUserPreferenceToggle_e.swDoNotPromptSaveDoc` 再恢复——本机能否用、关掉后会不会
 静默丢弃用户手工开的未保存文档，都还没验。验证通过之前，宁可返回明确错误。
+
+> **2026-12-07 更正：这条理由的两半都是错的。**
+> ①空壳的 `GetSaveFlag` 实测是 **False**（有实体未保存 / 已保存后又改才是 True）；
+> ②`swDoNotPromptSaveDoc` 在本机 SW2024 **根本不存在**，`swUserPreferenceToggle_e`(771) +
+> `IntegerValue_e`(611) + `DoubleValue_e`(217) 逐项扫过，四个 tlb 里搜 DoNotPrompt / NoPrompt
+> 只命中三项无关项。真正可行的是 `SetSaveFlag()` 清脏标记后 `sw.CloseDoc(现读标题)`——
+> 空壳与实体件都不弹框，单次 292~356 ms。0.3.0 已按这条路实现 `sw_forge_close` +
+> `_reclaim()`。当时的顾虑没验就写成了设计前提，用了两个版本，记在这里作教训。
 
 **2026-12-06 为什么 `open` 的守卫按"打开前总数 + 1"估算。**
 不按装配子件数估算——那不可控，一个装配就能吃掉十几个配额。轻量化由调用方显式
@@ -172,18 +509,20 @@ SW 2024 的 COM 面是 **1012 个接口、16,319 个方法**（只算接口上�
 - 只实现 `sketch / extrude / cut` 三种步骤。圆角、倒角、抽壳、阵列仍在 `dsh-sw-drawing` 里，不重复造。
 - 曲面能力为零。`surface.js` 的接口草稿在 `trash/surface-0.2.0-待续.js`。
 - `sw_forge_view` 依赖 `ctx.attachments` 才能把图送进对话；没有该服务时只返回本地路径。
-- 截图默认落 `D:\DSH-MODELING\shots\`，这个路径写死在 `lib/tools/inspect.js`，后续应改成配置项。
+- 截图默认落 `D:\DSH-MODELING\work\shots\`，这个路径写死在 `lib/tools/inspect.js`，后续应改成配置项。
 
 ---
 
-## [0.3.0] - 计划中
+## [0.4.0] - 计划中
 
-> 原 0.2.0 规划中；守卫与清点工具占了 0.2.0，本节顺延。
+> 原 0.2.0 规划中；守卫与清点工具占了 0.2.0，关文档那块占了 0.3.0，本节顺延。
 
-主题：实机验证 + 补齐实体特征。
+主题：选择层 + 实体特征（详见 `assets/plans/dsh-sw-forge-feature-0.3.0-设计草稿.md`，
+文件名里的版本号是写作当时的编号，内容对应本版本）。
 
-- 八项 op 逐个在真机 SW 2024 上跑通，把下面"待验"逐条划掉
-- 圆角 / 倒角 / 抽壳 / 阵列并入（把 `dsh-sw-drawing` 那套选择层搬过来）
+- `sw_forge_measure`（点/面/边距离、夹角、圆弧半径、间隙）与 `sw_forge_close` 在 core 收口
+- 新包 `dsh-sw-forge-feature`：`sw_feat_pick` / `fillet` / `chamfer` / `shell` / `pattern` /
+  `hole` / `edit`，把 `dsh-sw-drawing` 那套选择层（`SelectByRay` 打边、`find_face` 按法向+最近点选面）搬过来
 - 特征树编辑与参数回读（和 param 包划清：结构性编辑归本包，数值读写归 param）
 - 截图路径从写死改成配置项
 

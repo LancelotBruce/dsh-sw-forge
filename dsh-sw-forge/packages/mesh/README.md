@@ -1,4 +1,4 @@
-# dsh-sw-forge-mesh
+﻿# dsh-sw-forge-mesh
 
 SolidWorks 网格与逆向，给 DeepSeek Harness 用。系列里的第三包。
 
@@ -52,9 +52,9 @@ sw_mesh_import → sw_mesh_info（量基准）
 
 ```powershell
 cd E:\DevTools\dsh\profiles\desktop
-npm install D:\DSH-MODELING\dsh-sw-forge\packages\core
-npm install D:\DSH-MODELING\dsh-sw-forge\packages\mesh
-npm install D:\DSH-MODELING\dsh-sw-forge\packages\surface   # 想走完整闭环才需要
+npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\core
+npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\mesh
+npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\surface   # 想走完整闭环才需要
 ```
 
 ---

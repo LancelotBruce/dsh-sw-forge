@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 文档三件套：新建、打开、保存。
  *
  * 三个社区主力插件都有这三样，而且都踩过同样的坑：
@@ -22,7 +22,9 @@ export function makeDocumentTools({ call }) {
       name: 'sw_forge_new',
       description:
         '用 SolidWorks 默认模板新建一个空文档（不保存、不覆盖任何文件）。' +
-        '新建出来的零件没有名字，要落盘得接着调 sw_forge_save 并给 path。',
+        '新建出来的零件没有名字，要落盘得接着调 sw_forge_save 并给 path。' +
+        '注意：只在确实需要一个全新零件时才用——要接着已有模型修改请改用 sw_forge_open 打开那个文件；' +
+        '上一步新建的文档还开着时，连续 new 会被守卫拒绝（DOC_BUDGET_REPEAT_NEW）。',
       parameters: {
         type: 'object',
         properties: {
@@ -43,6 +45,10 @@ export function makeDocumentTools({ call }) {
             type: 'boolean',
             description: '跳过文档预算守卫，强制新建。默认 false——循环里反复 new 会被守卫拒绝。',
           },
+          maxNewDocs: {
+            type: 'integer',
+            description: '本次会话允许连续新建的文档数上限，默认 2（第 3 次起被拒 DOC_BUDGET_REPEAT_NEW）。打开或保存一次后重新计数。',
+          },
         },
         additionalProperties: false,
       },
@@ -50,7 +56,7 @@ export function makeDocumentTools({ call }) {
       timeoutMs: 150_000,
       async execute(args, exec) {
         try {
-          const d = await call('new', { ...args, force: args.force ?? false }, exec)
+          const d = await call('new', { ...args, force: args.force ?? false, maxNewDocs: args.maxNewDocs ?? 2 }, exec)
           return { text: `已新建${d.type}：${d.title}${d.untitled ? '（未命名，还没落盘）' : ''}` }
         } catch (error) {
           return guardFailure(error)
@@ -103,6 +109,86 @@ export function makeDocumentTools({ call }) {
     }),
 
     defineTool({
+      name: 'sw_forge_close',
+      description:
+        '先保存、再关闭——把内存还回去，这是唯一会减少打开文档数的工具。' +
+        '有未保存改动时默认先存盘（已命名的原地存，未命名的自动存到 out 目录），存成功才关；存不上就不关，不会丢东西。' +
+        '默认只关本插件自己新建/打开的文档（sw_forge_new / sw_forge_open 过的），用户手动打开的零件一律不碰。' +
+        '一个零件约占 1.6 GB 内存，建完存盘后建议关掉再开下一个。',
+      parameters: {
+        type: 'object',
+        properties: {
+          doc: {
+            type: 'string',
+            description: '要关的文档标题或路径。省略则按 all / untitled 批量处理。',
+          },
+          all: {
+            type: 'boolean',
+            description: '关掉本插件建的全部文档（含已落盘的）。默认 false——只关没落盘的。',
+          },
+          untitled: {
+            type: 'boolean',
+            description: '只关还没落盘的。省略时：没给 all 就是 true。',
+          },
+          save: {
+            type: 'boolean',
+            description: '关闭前先保存，默认 true。传 false 表示丢弃未保存改动直接关——只在明确不要这些改动时才用。',
+          },
+          saveAs: {
+            type: 'string',
+            description: '未命名文档的落盘路径。省略则自动存到 outDir（文件名带时间戳）。',
+          },
+          outDir: {
+            type: 'string',
+            description: '自动落盘目录，默认 D:\\DSH-MODELING\\work\\out。',
+          },
+          force: {
+            type: 'boolean',
+            description:
+              '强制关闭不是本插件建的文档。默认 false——保护用户自己开着的件，除非用户明确要求别传。',
+          },
+        },
+        additionalProperties: false,
+      },
+      output: textOnly,
+      timeoutMs: 180_000,
+      async execute(args, exec) {
+        try {
+          const d = await call('close', args, exec)
+          const closed = d.closed ?? []
+          if (closed.length === 0) {
+            const head = d.failed?.length ? `没有文档被关闭：\n${d.failed.map((f) => `  ${f.title ?? '?'} — ${f.error}`).join('\n')}` : null
+            if (head) return { text: head }
+            return { text: d.note ?? '没有需要关闭的文档。' }
+          }
+          const lines = [`已关闭 ${closed.length} 个文档：`]
+          for (const c of closed) {
+            const tag = c.savedPath || c.path || '未落盘'
+            const note = c.saved ? '（已保存）' : c.dirty ? '（有未保存改动）' : ''
+            lines.push(`  ${c.title} — ${tag}${note}`)
+          }
+          if (d.remaining?.length) lines.push(`仍打开：${d.remaining.join('、')}`)
+          const m = d.memoryMb ?? {}
+          if (typeof m.freed === 'number' && m.freed > 0) {
+            lines.push(`SolidWorks 内存 ${m.before} MB → ${m.after} MB（回收 ${m.freed} MB）`)
+          } else if (typeof m.after === 'number') {
+            lines.push(`SolidWorks 内存 ${m.after} MB`)
+          }
+          if (d.failed?.length) {
+            lines.push(`有 ${d.failed.length} 个没关掉：`)
+            for (const f of d.failed) lines.push(`  ${f.title ?? '?'} — ${f.error}`)
+          }
+          return { text: lines.join('\n') }
+        } catch (error) {
+          if (error?.code === 'NOT_MINE') {
+            return { text: `没关：${error.message}` }
+          }
+          return failure(error)
+        }
+      },
+    }),
+
+    defineTool({
       name: 'sw_forge_save',
       description:
         '保存文档。不给 path = 原地保存（文件必须已经命名过）；给 path = 另存为新文件。' +
@@ -142,7 +228,7 @@ export function makeDocumentTools({ call }) {
  */
 function guardFailure(error) {
   const code = error?.code
-  if (code === 'DOC_BUDGET_BLANK' || code === 'DOC_BUDGET_TOTAL') {
+  if (code === 'DOC_BUDGET_BLANK' || code === 'DOC_BUDGET_TOTAL' || code === 'DOC_BUDGET_REPEAT_NEW') {
     return { text: `文档预算守卫：${error.message ?? String(error)}` }
   }
   return failure(error)

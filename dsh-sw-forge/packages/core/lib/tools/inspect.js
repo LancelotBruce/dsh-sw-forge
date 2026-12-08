@@ -1,4 +1,4 @@
-/**
+﻿/**
  * 看：质量属性、包围盒、特征树、截图。
  *
  * 三验里的两验在这里落地——体积面积算不算得对（inspect），形状是不是你要的（view）。
@@ -77,14 +77,23 @@ export function makeDeliverTools({ call, ctx }) {
     defineTool({
       name: 'sw_forge_view',
       description:
-        '把当前模型截一张图。用 SaveBMP，不需要 SolidWorks 窗口可见，也不会把别的窗口截进来。' +
-        '建模之后想确认形状对不对就靠它——体积对得上不代表形状对。',
+        '看一眼模型现在长什么样：按 iso / front / top / right 四个标准视角各截一次，拼成一张带体积和包围盒的看板，' +
+        '同时把这张 PNG 直接送进对话。建模途中和建完之后都能调——体积对得上不代表形状对，' +
+        '拉伸方向反了、少切一刀、圆角做成倒角这些，只有看图才看得出来。' +
+        '不需要 SolidWorks 窗口可见，也不会把别的窗口截进来。',
       parameters: {
         type: 'object',
         properties: {
-          path: { type: 'string', description: '图片保存路径（.bmp / .png）。省略时落到临时目录。' },
-          width: { type: 'number', description: '像素宽，默认 1400。' },
-          height: { type: 'number', description: '像素高，默认 900。' },
+          views: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              '视角清单，默认 iso/front/top/right。可选 iso、front、back、left、right、top、bottom、trimetric、dimetric。',
+          },
+          path: { type: 'string', description: '看板保存路径（.png / .jpg）。省略时落到 shots 目录并带时间戳。' },
+          width: { type: 'number', description: '整张看板的像素宽，默认 1400。' },
+          cols: { type: 'number', description: '每行几格，默认 2。' },
+          annotate: { type: 'boolean', description: '是否把体积/包围盒写在图下方，默认 true。' },
           doc: { type: 'string', description: '目标文档。省略时用当前活动文档。' },
         },
         additionalProperties: false,
@@ -93,16 +102,28 @@ export function makeDeliverTools({ call, ctx }) {
       timeoutMs: 120_000,
       async execute(args, exec) {
         try {
-          const target = args.path || defaultShotPath()
+          const target = args.path || defaultShotPath(args.path)
           const d = await call('view', { ...args, path: target }, exec)
-          const text = `截图：${d.path}（${d.width}×${d.height}，${fmtBytes(d.bytes)}）`
+
+          const lines = [`看图：${d.path}（${d.width}×${d.height}，${fmtBytes(d.bytes)}）`]
+          lines.push(`视角：${(d.views || []).map((v) => v.view).join(' / ')}`)
+          if (d.facts) lines.push(d.facts)
+          if (Array.isArray(d.failed) && d.failed.length) {
+            lines.push(`没截出来的视角：${d.failed.map((f) => `${f.view}（${f.error}）`).join('；')}`)
+          }
+          if (Array.isArray(d.notes) && d.notes.length) lines.push(`注意：${d.notes.join('；')}`)
+          lines.push(
+            `图在对话里，自己看；要给用户或留成文字结论再调 vision_describe(paths: ["${d.path}"], question: "这个零件形状是什么？与预期是否一致？")`,
+          )
+          const text = lines.join('\n')
 
           // 有 attachments 服务就把图直接送给模型看；没有就只给路径，不编造图片。
           if (!ctx.attachments?.saveImage) return { text }
 
           try {
             const bytes = await readFile(d.path)
-            const mediaType = d.path.toLowerCase().endsWith('.bmp') ? 'image/bmp' : 'image/png'
+            const lower = d.path.toLowerCase()
+            const mediaType = lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg' : 'image/png'
             const ref = await ctx.attachments.saveImage({
               data: bytes,
               mediaType,
@@ -113,7 +134,7 @@ export function makeDeliverTools({ call, ctx }) {
               images: [
                 {
                   attachmentId: String(ref.attachmentId),
-                  mediaType: ref.mediaType,
+                  mediaType: ref.mediaType || mediaType,
                   bytes: Number(ref.bytes) || bytes.length,
                   width: Number(ref.width) || d.width,
                   height: Number(ref.height) || d.height,
@@ -134,7 +155,7 @@ export function makeDeliverTools({ call, ctx }) {
 
 function defaultShotPath() {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-  return `D:\\DSH-MODELING\\shots\\view-${stamp}.bmp`
+  return `D:\\DSH-MODELING\\work\\shots\\look-${stamp}.png`
 }
 
 function fmtBytes(n) {

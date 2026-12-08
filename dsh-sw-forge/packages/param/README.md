@@ -1,4 +1,4 @@
-# dsh-sw-forge-param
+﻿# dsh-sw-forge-param
 
 SolidWorks 参数与配置，给 DeepSeek Harness 用。系列里的第四包。
 
@@ -20,8 +20,8 @@ SolidWorks 参数与配置，给 DeepSeek Harness 用。系列里的第四包。
 
 ```powershell
 cd E:\DevTools\dsh\profiles\desktop
-npm install D:\DSH-MODELING\dsh-sw-forge\packages\core
-npm install D:\DSH-MODELING\dsh-sw-forge\packages\param
+npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\core
+npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\param
 ```
 
 ---
