@@ -268,6 +268,35 @@ def _brief_result(op, reply):
                 out["saved"] = saved[0] if len(saved) == 1 else saved
         if data.get("note"):
             out["note"] = data["note"]
+    elif op == "dimension":
+        # 标注是"能真打出尺寸"的唯一证据，必须进结构化回包：
+        # created 有值 = AutoDimension2 真生成了尺寸；mark.ok/rv 是 API 自己的裁决。
+        created = data.get("created") or []
+        if created:
+            out["created"] = [str(v) for v in created][:6]
+        measured = data.get("measured") if isinstance(data.get("measured"), dict) else {}
+        keep = {}
+        for key in ("a_len_mm", "b_len_mm", "x_gap_mm", "y_gap_mm"):
+            if measured.get(key) is not None:
+                keep[key] = round(float(measured[key]), 3)
+        if keep:
+            out["measured"] = keep
+        if data.get("expect_mm") is not None:
+            out["expect"] = round(float(data["expect_mm"]), 3)
+        if data.get("pass") is not None:
+            out["pass"] = bool(data["pass"])
+        if data.get("matched"):
+            out["matched"] = data["matched"]
+        mark = data.get("mark") if isinstance(data.get("mark"), dict) else {}
+        if mark:
+            out["mark"] = {"ok": bool(mark.get("ok")), "rv": mark.get("rv")}
+        if data.get("sketch"):
+            out["sketch"] = str(data["sketch"])
+    elif op == "sketch_face":
+        if data.get("sketch") or data.get("feature"):
+            out["sketch"] = str(data.get("sketch") or data.get("feature"))
+        if data.get("plane") or data.get("on"):
+            out["on"] = str(data.get("plane") or data.get("on"))
     elif op in ("inspect", "view"):
         vol = data.get("volumeMm3", data.get("volume_mm3"))
         if vol is not None:

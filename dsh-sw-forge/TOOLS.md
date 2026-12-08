@@ -3,6 +3,8 @@
 2026-12-08 · dsh-sw-forge 五包 35 个工具（**统一版本 0.1.2**；feature 真机验收；2026-12-09 补 dimension 可标注版） · 真机 SW2024 验收结论
 
 > **版本口径（2026-12-09）**：五包统一记 `0.1.2`（原 core 0.3.0 / feature 0.4.0 / surface·mesh·param 0.2.0 仅作历史）。
+>
+> **计数口径（2026-12-09 核）**：对外注册工具 **35 个**（core 14 / feature 7 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **36 个**（core 14 含 `journal`/`journal_mark`、feature 7、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 36。
 
 
 

@@ -14,6 +14,16 @@
 
 dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸）+ 五个重复 op 摘除 + 桥超时自愈。
 
+### 修复（DSH 八步自检暴露，2026-12-09 第二轮）
+
+- **`dimension` 的流水账摘要为空**：`recorder._brief_result` 只对 `build/new/open/save/close/inspect/view` 提取字段，`dimension` 落到 `res:null`，日志里看不出"到底标出了什么"。已加 `dimension` / `sketch_face` 分支，落 `created`、`measured`（4 个长度）、`expect`、`pass`、`matched`、`mark.ok+rv`、`sketch`。
+- **`sw_forge_view` 整条回包失败**：`inspect.js` 直接读 `ctx.attachments`，而 `index.js` 只 inject 了 `tools` / `systemPrompt`，框架代理抛 `cannot get property "attachments" without inject`——图片已落盘，回包却只剩这条错误。已补 `attachments` 注入 + `resolveAttachments()` 容错探测，取不到服务就退回"只回路径"，不再打挂整条工具。
+- **`sw_forge_close({})` 空转**：默认姿势是"只关未落盘"，`save` 之后文档有了 path 就被跳过，`close({})` 回"没有需要关的文档"——刚存完想释放内存却关不掉。默认改为"关本桥建的全部（含已保存）"，`untitled:true` 保留旧保守姿势。
+
+### 口径
+
+- **op 计数**：桥合并五包共 **36 个 op**（core 14，含 `journal`/`journal_mark`；feature 7、surface 6、mesh 4、param 5），对外注册工具 **35 个**（`mesh_to_surface` 封存未注册）。"core 12" 只是 `ops_doc.py` 的业务 op 数，不是桥总数。
+
 ### 新增
 
 **草图尺寸（`sw_forge_dimension`，工具名同 op `dimension`）**

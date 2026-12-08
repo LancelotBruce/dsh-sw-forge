@@ -283,8 +283,8 @@ def close(args):
 
     参数：
       doc      关哪一个（标题或路径）。不给就看 all / untitled。
-      all      true 则关掉归属簿里全部文档。
-      untitled 只关没落盘的（path 为空）——比 all 保守，腾内存最常用的那个。
+      all      true 则关掉归属簿里全部文档（已保存的也关）。
+      untitled true 才只关没落盘的（path 为空）——保守姿势，默认不是它。
       save     默认 true：有改动先保存。false 则不存直接关（等于丢弃改动）。
       saveAs   未命名文档的落盘路径。不传则自动存到 outDir。
       outDir   自动落盘目录，默认 $SW_FORGE_OUT_DIR 或 D:\\DSH-MODELING\\work\\out。
@@ -315,7 +315,9 @@ def close(args):
                     % sw_com.doc_title(doc)
                 )
     else:
-        only_untitled = bool(args.get("untitled", not args.get("all", False)))
+        # 默认关本桥建的全部（含已保存的）：save 完还想释放内存，close({}) 就该有活干。
+        # 想退回"只关未落盘"的保守姿势，传 untitled=true。
+        only_untitled = bool(args.get("untitled", False))
         for doc in sw_com.open_documents(sw):
             if not _own_mine(sw, doc):
                 continue

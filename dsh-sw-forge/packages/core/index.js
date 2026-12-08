@@ -97,6 +97,18 @@ export async function apply(ctx, config) {
     return bridge.request(op, payload, exec?.signal, timeoutMs)
   }
 
+  // 截图要直接送进对话，得有 attachments 服务的 saveImage。
+  // 未 inject 时读 ctx.attachments，框架代理会抛
+  // 「cannot get property "attachments" without inject」整条工具回包都失败。
+  let attachmentsService = null
+  try {
+    ctx.inject(['attachments'], (attCtx) => {
+      attachmentsService = attCtx?.attachments ?? attCtx ?? null
+    })
+  } catch (error) {
+    logger.warn(`sw-forge: attachments 服务不可用（${error.message}），view 只回路径`)
+  }
+
   const tools = [
     makeStatusTool({ call }),
     ...makeDocumentTools({ call }),
@@ -104,7 +116,7 @@ export async function apply(ctx, config) {
     makeSketchTool({ call }),
     makeDimensionTool({ call }),
     makeInspectTool({ call }),
-    ...makeDeliverTools({ call, ctx }),
+    ...makeDeliverTools({ call, ctx, getAttachments: () => attachmentsService }),
     ...makeGateTools({ call }),
     ...makeLogTools({ call }),
   ]

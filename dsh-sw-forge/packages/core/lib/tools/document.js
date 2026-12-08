@@ -124,11 +124,11 @@ export function makeDocumentTools({ call }) {
           },
           all: {
             type: 'boolean',
-            description: '关掉本插件建的全部文档（含已落盘的）。默认 false——只关没落盘的。',
+            description: '关掉本插件建的全部文档（含已落盘的）。默认 true——save 完直接 close({}) 就会释放。',
           },
           untitled: {
             type: 'boolean',
-            description: '只关还没落盘的。省略时：没给 all 就是 true。',
+            description: '只关还没落盘的。传 true 才启用这个保守姿势；默认 false。',
           },
           save: {
             type: 'boolean',

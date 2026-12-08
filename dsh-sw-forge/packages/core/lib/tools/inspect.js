@@ -45,7 +45,7 @@ export function makeInspectTool({ call }) {
   })
 }
 
-export function makeDeliverTools({ call, ctx }) {
+export function makeDeliverTools({ call, ctx, getAttachments }) {
   return [
     defineTool({
       name: 'sw_forge_export',
@@ -118,13 +118,16 @@ export function makeDeliverTools({ call, ctx }) {
           const text = lines.join('\n')
 
           // 有 attachments 服务就把图直接送给模型看；没有就只给路径，不编造图片。
-          if (!ctx.attachments?.saveImage) return { text }
+          // 这里的取值必须容错：框架的 ctx 代理在未 inject 时读属性会直接抛
+          // 「cannot get property "attachments" without inject」，会把整条回包打成失败。
+          const att = resolveAttachments(getAttachments, ctx)
+          if (!att?.saveImage) return { text }
 
           try {
             const bytes = await readFile(d.path)
             const lower = d.path.toLowerCase()
             const mediaType = lower.endsWith('.jpg') || lower.endsWith('.jpeg') ? 'image/jpeg' : 'image/png'
-            const ref = await ctx.attachments.saveImage({
+            const ref = await att.saveImage({
               data: bytes,
               mediaType,
               name: basename(d.path),
@@ -151,6 +154,21 @@ export function makeDeliverTools({ call, ctx }) {
       },
     }),
   ]
+}
+
+function resolveAttachments(getAttachments, ctx) {
+  try {
+    const live = getAttachments?.()
+    if (live?.saveImage) return live
+  } catch {
+    // 注入还没发生，继续往下探
+  }
+  try {
+    return ctx?.attachments ?? null
+  } catch {
+    // 未 inject 的代理会抛错，当作"没有这个服务"
+    return null
+  }
 }
 
 function defaultShotPath() {
