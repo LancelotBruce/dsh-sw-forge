@@ -1,24 +1,28 @@
 # 工具一览与未竟目标
 
-2026-12-06 · dsh-sw-forge 四包 24 个工具 · 真机 SW2024 全量验收结论
+2026-12-08 · dsh-sw-forge 五包 34 个工具（feature 0.4.0 真机验收加入） · 真机 SW2024 验收结论
 
 ---
 
 ## 工具清单
 
-### core — `dsh-sw-forge`（9 个，全过）
+### core — `dsh-sw-forge`（12 个，全过）
 
 | 工具 | 能干什么 |
 | --- | --- |
-| `sw_forge_status` | 查桥、查 SW、查当前文档 |
+| `sw_forge_status` | 查桥、查 SW、查当前文档；带已开文档清单与 SW 占用内存 |
 | `sw_forge_new` | 新建零件/装配/工程图（带文档预算守卫） |
 | `sw_forge_open` | 打开已有文件，默认只读；打开后显式激活文档（`activated` 字段） |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用多步；失败自动回滚 |
 | `sw_forge_inspect` | 体积、面积、重心、包围盒、特征树 |
 | `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制） |
+| `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF 导出 |
-| `sw_forge_view` | 截图（SaveBMP，无需可见窗口） |
-| `sw_gate_census` | 只读清点：文档总数、空壳清单、最近 op 耗时 |
+| `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注；要文字结论再交 `vision_describe` |
+| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线（build 的草图/拉伸逐条展开）、`view=summary` 分段汇总（几步/体积/存哪/关了没/内存） |
+| `sw_forge_log_mark` | 往流水账里插一条人工标记（"开始做杯子"），不动模型 |
+| `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
+
 
 ### surface — `dsh-sw-forge-surface`（6 个，全过）
 
@@ -31,7 +35,7 @@
 | `sw_surf_stitch` | 缝合曲面，可缝成实体 |
 | `sw_surf_thicken` | 曲面加厚成实体 |
 
-### mesh — `dsh-sw-forge-mesh`（3 过 + 1 部分 + 1 封存）
+### mesh — `dsh-sw-forge-mesh`（4 个：3 过 + 1 封存，另有 1 项导入行为受限）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -39,6 +43,18 @@
 | `sw_mesh_info` | 纯 Python 解 STL：三角面数、包围盒 |
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
 | `sw_mesh_to_surface` | **封存**：SW2024 的 SurfaceFromMesh 恒 errcode=-1，限定 SW2022 及以下 |
+
+### feature — `dsh-sw-forge-feature`（7 个：6 可用 + 1 受限，2026-12-08 真机验收）
+
+| 工具 | 能干什么 |
+| --- | --- |
+| `sw_feat_pick` | 选面（法向/最近点）或选边（射线 SelectByRay） |
+| `sw_feat_fillet` | 圆角，Options=2（SW2024 实测必填） |
+| `sw_feat_chamfer` | 倒角，ChamferType=1（SW2024 实测必填） |
+| `sw_feat_shell` | 抽壳，IModelDoc2.InsertFeatureShell |
+| `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征 |
+| `sw_feat_hole` | front 平面圆孔（草图圆 + 切除，非标准件特征） |
+| `sw_feat_edit` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
 
 ### param — `dsh-sw-forge-param`（5 个，语法待对齐一项）
 
@@ -54,17 +70,35 @@
 
 ## 验收状态
 
-- **22 个可用**，`mesh_to_surface` 封存（版本边界明确，非待修）
+- **29 个可用**（core 12 + surface 6 + mesh 3 + feature 6 + param 2 待对齐），`mesh_to_surface` 封存（版本边界明确，非待修），`feat_edit` 受限（写入不持久，不算可用）
+- feature 0.4.0 真机（2026-12-08）：6 个工具逐个过；测试板 100×80×10，圆角 R5→79082.41736886602 mm³、倒角 W2→79650.66666666669 mm³、2 mm 抽壳→21616.10543605146 mm³、圆周 4 份/线性 3 份阵列成功、4×Ø8 贯通孔成功
 - L0→L5 五级全过：新建闭环 60×40×8 板体积 19200 mm³ 回读自洽，STEP/BMP/PDF 生成，装配层级与 94 特征可读
+- 生命周期闭环（0.3.0 新增）：40×30×10 板体积 12000 mm³ → save 67846 bytes → close
+  → 内存 3102 → 2867 MB（回收 235 MB），归属键随 SaveAs 迁移成功
+- 先保存再关闭（0.3.0）：已命名 dirty 原地存（dirty True→False、mtime 变）；
+  未命名 dirty 自动落盘 68353 B；`save:false` 时确实不写盘（out 目录文件数 1→1）；
+  守卫回收前先落盘，日志 `先存了 2 个`，两文件 67951 B / 67305 B
 - 无超时无弹窗
+- 录制闭环（0.3.0 追加，Python + Node 渲染层）：一份 17 行的账覆盖
+  `new → build → mark → inspect → 失败一步 → view → save → 被拦的 new → close`；
+  build 体积/bbox/特征名与手算一致；原子回滚时"整体成功、单步没落地"能分开看见；
+  `close` 记 `closed:["零件40"]` + `{open:2}`；录制默认常开，`SW_FORGE_LOG=0` 才关
 
 ## 未竟目标
 
-1. **守卫真机拦截验收**——"连续 new 十次总数不超过 2"、"连续 open 三十个第 26 个被拒"两条完整验收需要干净会话
+1. **守卫真机拦截验收**——"连续 new 十次总数不超过 2"、"连续 open 三十个第 26 个被拒"两条完整验收需要干净会话；`_reclaim` 自动回收在触线时的实际行为也待真机确认
 2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
 3. **`param_equation` 语法对齐**——Add2 拒绝带引号/不带引号的方程式
 4. **截图路径写死** `D:\DSH-MODELING\shots\`——改成配置项
-5. **0.3.0 规划**：圆角/倒角/抽壳/阵列（搬 `dsh-sw-drawing` 选择层）、特征树编辑与参数回读
+5. **feature 0.4.1**：`sw_feat_hole` 支持实体面草图；`sw_feat_edit` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
 6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
 7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
 8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 抬到 0.2.0，属虚涨，待用户定夺是否降回 0.1.2
+9. **`close` 的落盘口径**——默认先存再关（0.3.0 已定）；未命名件的自动落盘位置走
+   `saveAs` / `outDir` / `SW_FORGE_OUT_DIR` / 默认 `D:\DSH-MODELING\out`，回收走
+   `SW_FORGE_RECLAIM_DIR`。要不要改成可配置进 profile 设置，待定
+10. **JS 侧改动待生效**——`sw_forge_close`（含先存后关）、`sw_forge_view`（四视角看板）、
+    `sw_forge_log` / `sw_forge_log_mark`（录制回放）都已进源码，但需重启 DSH 才进工具目录；
+    Python 侧已实测可用。`sw_forge_view` 与两个 log 工具只差"真实会话里跑一遍"
+11. **录制文件不会自己清**——`D:\DSH-MODELING\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
+    要不要按天数/总量清理，等实际攒出几十个 run 再定

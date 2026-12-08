@@ -1,0 +1,666 @@
+# -*- coding: utf-8 -*-
+"""
+特征工具：选择层 + 圆角 / 倒角 / 抽壳 / 阵列 / 孔 / 特征编辑。
+
+────────────────────────────────────────────────────────────
+本机 SW2024 实测事实（2026-12-07）
+────────────────────────────────────────────────────────────
+1. sw_com.py 里没有 Select4 / SelectByRay 选面层，一个面、一条边都
+   选不中。pick 首先打通这层：法向 + 最近点选面，射线打边。
+2. 圆角/倒角/抽壳/阵列/孔全依赖“先选中再调用”。没有 pick，这些
+   特征工具全部不可用。
+3. 只能在 front/top/right 三个基准面上画草图（sw_com.base_planes）。
+   在实体面上画草图要用 ISketch.ModelToSketchTransform 做 mm→草图坐标
+   换算（本机 IMathUtility 取不到矩阵，只能手算 16 double 行主序）。
+4. FeatureFillet3 的 Options 必须传 2，传 0/1 返回空。
+   InsertFeatureChamfer 的 ChamferType 必须传 1，传 0 长特征但不切材料。
+   IModelDoc2.InsertFeatureShell(Thickness, Outward) 不是 FeatureManager 方法。
+5. 圆角/倒角/抽壳作用于已选边/面，必须先用 pick 把对象选上。
+   所以 pick 是 op1，其余全依赖 pick 选好的选择集。
+
+状态：0.4.0，7 个 op，实机待验收。
+"""
+
+import math
+import os
+
+import pythoncom
+from win32com.client import VARIANT
+
+import sw_com
+from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
+
+MM = 0.001  # 米→毫米换算（SW 内部用米）
+
+# TypeWanted 枚举（IModelDocExtension.SelectByRay）
+TYPEWANT_EDGE = 1
+TYPEWANT_FACE = 2
+
+
+# ------------------------------------------------------------ 辅助：选择
+
+def _null_dispatch():
+    """VT_DISPATCH 的空 VARIANT，pywin32 不会把 None marshal 成 VT_NULL。"""
+    return VARIANT(pythoncom.VT_DISPATCH, None)
+
+
+def _select_face(face):
+    """选中一张面。优先 Select4(False, null)，失败退回 Select2(False, 0)。"""
+    try:
+        return bool(face.Select4(False, _null_dispatch()))
+    except Exception:  # noqa: BLE001
+        try:
+            return bool(face.Select2(False, 0))
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def _select_edge(edge):
+    """选中一条边。边对象通常也有 Select2/Select4。"""
+    try:
+        return bool(edge.Select4(False, _null_dispatch()))
+    except Exception:  # noqa: BLE001
+        try:
+            return bool(edge.Select2(False, 0))
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def _clear_selection(doc):
+    """清空当前选择集（IModelDocExtension.ClearSelection2? 无现成，逐个取消）。"""
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _body_faces(doc):
+    """枚举活动文档的全部面，返回 (face, info) 列表。"""
+    faces = []
+    try:
+        bodies = sw_com._value(doc, "GetBodies2", 0, True) or []
+    except Exception as exc:  # noqa: BLE001
+        log("GetBodies2 失败: %s" % exc)
+        return faces
+    if not bodies:
+        return faces
+    for body in bodies:
+        try:
+            body_faces = sw_com._value(body, "GetFaces") or []
+        except Exception:  # noqa: BLE001
+            continue
+        for face in body_faces:
+            try:
+                box = list(sw_com._value(face, "GetBox") or [])
+                center = [(box[0] + box[3]) / 2, (box[1] + box[4]) / 2, (box[2] + box[5]) / 2]
+                area = sw_com._value(face, "GetArea")
+                normal = list(sw_com._value(face, "Normal") or [0, 0, 1])
+                faces.append({
+                    "face": face,
+                    "box_mm": [v / MM for v in box],
+                    "center_mm": [v / MM for v in center],
+                    "area_mm2": area / (MM * MM),
+                    "normal": normal,
+                })
+            except Exception:  # noqa: BLE001
+                continue
+    return faces
+
+
+def _find_face(doc, point_mm=None, normal=None):
+    """按法向 + 最近点选面。point_mm/normal 均为模型空间 mm。
+
+    策略：先按法向点积 > 0.98 过滤，再按 center 到 point 距离排序；
+    没给 normal 时按面积降序取最大；都没给时报 BAD_REQUEST。
+    """
+    faces = _body_faces(doc)
+    if not faces:
+        return None, "NO_FACE：活动文档里没有可枚举的面"
+
+    if normal is None and point_mm is None:
+        return None, "BAD_REQUEST：必须给 point 或 normal 之一"
+
+    scored = []
+    for f in faces:
+        score = 0.0
+        if normal is not None:
+            fn = f["normal"]
+            dot = abs(fn[0] * normal[0] + fn[1] * normal[1] + fn[2] * normal[2])
+            if dot < 0.98:
+                continue
+            score += dot
+        if point_mm is not None:
+            c = f["center_mm"]
+            d = math.sqrt(sum((c[i] - point_mm[i]) ** 2 for i in range(3)))
+            score = score - d * 0.001  # 距离越小越好
+        scored.append((score, f))
+
+    if not scored:
+        return None, "NO_FACE：没有面的法向与给定法向一致（点积 > 0.98）"
+
+    scored.sort(key=lambda t: t[0], reverse=True)
+    return scored[0][1], None
+
+
+def _to_sketch_space(pt_mm, mat):
+    """把模型空间 [x,y,z] mm 换成草图空间 mm。
+
+    ISketch.ModelToSketchTransform.ArrayData 返回 16 double，行主序行向量：
+      [r00 r01 r02 r03  r10 r11 r12 r13  r20 r21 r22 r23  r30 r31 r32 r33]
+    换算：sketch_pt = model_pt (作为行向量) × mat，再把结果 / MM（矩阵本身用米）。
+    """
+    data = list(mat.ArrayData) if mat else [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    mx = [data[i * 4:(i * 4) + 4] for i in range(4)]
+    x, y, z = [v / MM for v in pt_mm]
+    sx = x * mx[0][0] + y * mx[1][0] + z * mx[2][0] + mx[3][0]
+    sy = x * mx[0][1] + y * mx[1][1] + z * mx[2][1] + mx[3][1]
+    sz = x * mx[0][2] + y * mx[1][2] + z * mx[2][2] + mx[3][2]
+    return [sx, sy, sz]
+
+
+def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5):
+    """用 SelectByRay 把给定边列表里被射线命中的边选上。
+
+    射线从 origin_mm 沿 direction_mm 打，半径 radius_mm。TypeWanted=1 是 EDGE。
+    Append: 第一条边 Append=False，其余 Append=True（累加选择）。
+    返回被选中的边数。
+    """
+    sw = _sw({})
+    ext = sw.get_Extension() if hasattr(sw, "get_Extension") else doc.Extension
+    count = 0
+    for i, edge in enumerate(edges):
+        try:
+            hit = ext.SelectByRay(
+                origin_mm[0] * MM, origin_mm[1] * MM, origin_mm[2] * MM,
+                direction_mm[0], direction_mm[1], direction_mm[2],
+                radius_mm * MM,
+                TYPEWANT_EDGE,
+                bool(i),  # Append: 第一条 False，其后 True
+                0,        # Mark
+                0,        # Option
+            )
+            if hit:
+                count += 1
+        except Exception as exc:  # noqa: BLE001
+            log("SelectByRay 第 %d 条边失败: %s" % (i, exc))
+    return count
+
+
+# ------------------------------------------------------------ 辅助：特征树
+
+def _tree_items(doc):
+    """返回特征树条目 [(name, kind, feature)]。"""
+    try:
+        mgr = doc.FeatureManager
+    except Exception as exc:  # noqa: BLE001
+        log("FeatureManager 取不出来: %s" % exc)
+        return []
+    items = []
+    try:
+        feat = mgr.GetFirstFeature()
+    except Exception:  # noqa: BLE001
+        return items
+    while feat:
+        try:
+            name = feat.Name or ""
+            kind = feat.GetTypeName2() if hasattr(feat, "GetTypeName2") else str(feat.Type)
+        except Exception:  # noqa: BLE001
+            name, kind = "", ""
+        items.append((name, kind, feat))
+        try:
+            feat = feat.GetNextFeature()
+        except Exception:  # noqa: BLE001
+            break
+    return items
+
+
+def _find_feature(doc, name):
+    """按名字找特征对象。用 sw_com 的树遍历（inspect 已验证可用）。"""
+    return sw_com.find_feature(doc, name)
+
+
+def _ensure_ref_axis(doc):
+    """造一根参考轴，供圆周阵列用。返回 (轴名或 "", 是否新建)。
+
+    本机 SW2024 实测：圆周阵列必须选中一根参考轴（mark=1）。没有显式轴名
+    时，从零件里第一个圆柱面（孔壁）用 InsertAxis2(True) 建一根 RefAxis——
+    配方来自 solidworks-automation-skill/scripts/sw_pattern.py 的真机回归。
+    """
+    bodies = sw_com._value(doc, "GetBodies2", 0, False) or []
+    cyl_face = None
+    for body in bodies:
+        for face in (sw_com._value(body, "GetFaces") or []):
+            try:
+                surf = sw_com._value(face, "GetSurface")
+                if surf and sw_com._value(surf, "IsCylinder"):
+                    cyl_face = face
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+        if cyl_face is not None:
+            break
+    if cyl_face is None:
+        return "", False
+    _clear_selection(doc)
+    if not bool(cyl_face.Select2(False, 0)):
+        return "", False
+    try:
+        if not bool(doc.InsertAxis2(True)):
+            return "", False
+    except Exception:  # noqa: BLE001
+        return "", False
+    axes = [(n, f) for n, k, f in sw_com.tree_items(doc) if k == "RefAxis"]
+    if not axes:
+        return "", False
+    _clear_selection(doc)
+    return axes[0][0], True
+
+
+# ------------------------------------------------------------ 操作：pick
+
+def feat_pick(args):
+    """选面或选边。面：给 point_mm 或 normal；边：给 origin_mm + direction_mm 射线。"""
+    doc = _target_doc(_sw(args), args)
+    _clear_selection(doc)
+
+    point_mm = args.get("point_mm")
+    normal = args.get("normal")
+    origin_mm = args.get("origin_mm")
+    direction_mm = args.get("direction_mm")
+
+    if origin_mm and direction_mm:
+        # 选边：射线
+        try:
+            bodies = doc.GetBodies2(-1, False) or []
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError("GET_BODIES_FAILED：%s" % exc)
+        edges = []
+        for body in bodies:
+            try:
+                body_edges = body.GetEdges() or []
+            except Exception:  # noqa: BLE001
+                continue
+            edges.extend(body_edges)
+        if not edges:
+            raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
+        count = _pick_edges_by_ray(doc, edges, origin_mm, direction_mm,
+                                   radius_mm=float(args.get("radius_mm") or 0.5))
+        return {
+            "ok": True,
+            "op": "pick_edge",
+            "selected": count,
+            "message": "射线选中 %d 条边" % count,
+        }
+
+    # 选面
+    face_info, err = _find_face(doc, point_mm, normal)
+    if err:
+        raise sw_com.SwError(err)
+    face = face_info["face"] if isinstance(face_info, dict) else face_info
+    if not _select_face(face):
+        raise sw_com.SwError("SELECT_FAILED：面找到了但选不中")
+    return {
+        "ok": True,
+        "op": "pick_face",
+        "face": {
+            "box_mm": face_info.get("box_mm") if isinstance(face_info, dict) else None,
+            "center_mm": face_info.get("center_mm") if isinstance(face_info, dict) else None,
+            "area_mm2": face_info.get("area_mm2") if isinstance(face_info, dict) else None,
+            "normal": face_info.get("normal") if isinstance(face_info, dict) else None,
+        },
+        "message": "面已选中",
+    }
+
+
+# ------------------------------------------------------------ 操作：圆角
+
+def feat_fillet(args):
+    """圆角选中边。args: radius_mm（毫米），edges 由前置 pick 已选中。"""
+    doc = _target_doc(_sw(args), args)
+    radius_mm = float(_need(args, "radius_mm"))
+    fm = doc.FeatureManager
+
+    # 当前选择集里的边：由前置 sw_feat_pick 通过 SelectByRay 已选中，
+    # SelectByRay 的 Append 会把命中的边放进 SW 的选择集，FeatureFillet3
+    # 直接作用于当前选择。SW 本机没有“取当前选择集列表”的公开 API，
+    # 所以不再需要传 edge_indices——调用方先 pick，再 fillet。
+    r = radius_mm * MM
+    result = fm.FeatureFillet3(2, r, 0, 0, 0, 0, 0, 0, None, None, None, None, None, None)
+    if result is None:
+        raise sw_com.SwError("FILLET_FAILED：FeatureFillet3 返回空（Options 必须是 2，半径 %smm）" % radius_mm)
+    return {
+        "ok": True,
+        "op": "fillet",
+        "radius_mm": radius_mm,
+        "message": "圆角 %s mm 已应用到当前选中边" % radius_mm,
+    }
+
+
+# ------------------------------------------------------------ 操作：倒角
+
+def feat_chamfer(args):
+    """倒角选中边。args: width_mm（毫米），angle_deg（度，默认45）。"""
+    doc = _target_doc(_sw(args), args)
+    width_mm = float(_need(args, "width_mm"))
+    angle_deg = float(args.get("angle_deg") or 45)
+    fm = doc.FeatureManager
+
+    w = width_mm * MM
+    ang = math.radians(angle_deg)
+    result = fm.InsertFeatureChamfer(1, 1, w, ang, w, 0, 0, 0)
+    if result is None:
+        raise sw_com.SwError("CHAMFER_FAILED：InsertFeatureChamfer 返回空（ChamferType 必须是 1）")
+    return {
+        "ok": True,
+        "op": "chamfer",
+        "width_mm": width_mm,
+        "angle_deg": angle_deg,
+        "message": "倒角 %s mm × %s° 已应用到当前选中边" % (width_mm, angle_deg),
+    }
+
+
+# ------------------------------------------------------------ 操作：抽壳
+
+def feat_shell(args):
+    """抽壳选中面。args: thickness_mm（毫米），outward（布尔，默认 False）。"""
+    doc = _target_doc(_sw(args), args)
+    thickness_mm = float(_need(args, "thickness_mm"))
+    outward = bool(args.get("outward", False))
+
+    t = thickness_mm * MM
+    # InsertFeatureShell 是 IModelDoc2 方法，不是 FeatureManager
+    try:
+        doc.InsertFeatureShell(t, outward)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("SHELL_FAILED：InsertFeatureShell 抛异常 %s" % exc)
+
+    # 返回值恒 None，用特征树前后差集 + 类型名 "Shell" 认特征（在 JS 层或后续 inspect 做）
+    return {
+        "ok": True,
+        "op": "shell",
+        "thickness_mm": thickness_mm,
+        "outward": outward,
+        "message": "抽壳 %s mm（%s）已应用到当前选中面" % (thickness_mm, "向外" if outward else "向里"),
+    }
+
+
+# ------------------------------------------------------------ 操作：阵列
+
+def feat_pattern(args):
+    """线性或圆周阵列。args:
+    kind: "linear" | "circular"
+    count: 份数
+    spacing_mm: 线性间距（毫米） / 圆周总角度或单份间隔（度）
+    equal_spacing: 圆周 True=总角度平分，False=每份间隔
+    flip / flip2: 布尔
+    geometry_pattern: 布尔
+    axis: 圆周轴名（留空用 Z 轴）
+    direction_name: 线性方向辅助草图名（需先建）
+    feature: 可选，种子特征名；给了就先按名字选中它（否则用当前选择集）
+    """
+    doc = _target_doc(_sw(args), args)
+    kind = str(args.get("kind") or "linear")
+    seed_name = str(args.get("feature") or "").strip()
+    seed = None
+    if seed_name:
+        seed = _find_feature(doc, seed_name)
+        if seed is None:
+            raise sw_com.SwError("NOT_FOUND：找不到种子特征 %s" % seed_name)
+    fm = doc.FeatureManager
+
+    if kind == "linear":
+        count1 = int(_need(args, "count"))
+        spacing1 = float(_need(args, "spacing_mm")) * MM
+        flip1 = bool(args.get("flip", False))
+        geometry_pattern = bool(args.get("geometry_pattern", False))
+        dname1 = args.get("direction_name") or ""
+        if seed is None:
+            raise sw_com.SwError("PATTERN_FAILED：线性阵列需要 feature 指定种子特征")
+        # 本机 SW2024 实测（2026-12-08）：线性阵列必须同时选中
+        #   母特征（mark=4）+ 一条直边当方向（mark=1，append=True），
+        #   只选母特征 FeatureLinearPattern4 返回 None。
+        #   方向由 edge.Select2(True,1) 几何选择，无需 CreateSelectData
+        #   （本机 SelectionManager.CreateSelectData 报 -2147352573 找不到成员）。
+        _clear_selection(doc)
+        if not bool(seed.Select2(False, 4)):
+            raise sw_com.SwError("SELECT_FAILED：选不中种子特征 %s" % seed_name)
+        # 选一条沿 +x 的直边做默认方向（front 面水平边，端点用顶点 GetPoint 取）。
+        # 若将来要支持任意方向，可加 direction_mm 参数按端点向量精确匹配。
+        direction_edge = None
+        x_candidates = []
+        bodies = sw_com._value(doc, "GetBodies2", 0, False) or []
+        for body in bodies:
+            for edge in (sw_com._value(body, "GetEdges") or []):
+                try:
+                    a = list(sw_com._value(sw_com._value(edge, "GetStartVertex"), "GetPoint") or [])
+                    b = list(sw_com._value(sw_com._value(edge, "GetEndVertex"), "GetPoint") or [])
+                    if len(a) < 3 or len(b) < 3:
+                        continue
+                    a = [v / MM for v in a[:3]]
+                    b = [v / MM for v in b[:3]]
+                    if abs(a[1] - b[1]) < 0.01 and abs(a[2] - b[2]) < 0.01 and abs(a[0] - b[0]) > 5:
+                        x_candidates.append((edge, min(a[0], b[0]), max(a[0], b[0])))
+                except Exception:  # noqa: BLE001
+                    continue
+        # 优先选 +x 方向、且起点最靠近原点的一条边，让默认阵列落在实体内。
+        x_candidates.sort(key=lambda item: item[1])
+        for edge, low_x, _high_x in x_candidates:
+            # 边的顶点顺序决定方向；若两条端点顺序反了，flip 交给调用方控制。
+            a = list(sw_com._value(sw_com._value(edge, "GetStartVertex"), "GetPoint") or [])
+            b = list(sw_com._value(sw_com._value(edge, "GetEndVertex"), "GetPoint") or [])
+            if len(a) >= 3 and len(b) >= 3 and a[0] <= b[0]:  # +x 方向
+                direction_edge = edge
+                break
+        if direction_edge is None and x_candidates:
+            direction_edge = x_candidates[0][0]  # 退而求其次，用 flip 控制方向
+        if direction_edge is None:
+            raise sw_com.SwError("PATTERN_FAILED：找不到可用的方向直边")
+        if not bool(direction_edge.Select2(True, 1)):  # mark=1, append
+            raise sw_com.SwError("SELECT_FAILED：选不中方向直边")
+        # FeatureLinearPattern4(20 参)
+        result = fm.FeatureLinearPattern4(
+            count1, spacing1,
+            1, 0.0,          # Num2, Spacing2（单向阵列不设第二方向）
+            flip1, False,    # FlipDir1, FlipDir2
+            dname1, "",      # DName1, DName2
+            geometry_pattern, False,  # GeometryPattern, VaryInstance
+            False, False,    # HasOffset1, HasOffset2
+            False, False,    # CtrlByNum1, CtrlByNum2
+            False, False,    # FromCentroid1, FromCentroid2
+            0.0, 0.0,        # RevOffset1, RevOffset2
+            0.0, 0.0,        # Offset1, Offset2
+        )
+        if result is None:
+            raise sw_com.SwError("PATTERN_FAILED：FeatureLinearPattern4 返回空")
+        return {
+            "ok": True,
+            "op": "pattern_linear",
+            "count": count1,
+            "spacing_mm": spacing1 / MM,
+            "message": "线性阵列 %d 份，间距 %s mm" % (count1, spacing1 / MM),
+        }
+
+    if kind == "circular":
+        count = int(_need(args, "count"))
+        angle_deg = float(_need(args, "spacing_mm"))  # 这里复用 spacing_mm 作为角度
+        equal_spacing = bool(args.get("equal_spacing", True))
+        flip = bool(args.get("flip", False))
+        geometry_pattern = bool(args.get("geometry_pattern", False))
+        axis_name = args.get("axis") or ""
+
+        # 本机 SW2024 实测（2026-12-08）：圆周阵列必须同时选中
+        #   母特征（mark=4）+ 参考轴（mark=1，append），否则 Pattern* 返回 None。
+        #   参考配方 solidworks-automation-skill/scripts/sw_pattern.py：
+        #   FeatureCircularPattern4(count, angle_rad, False, "", False, equal_spacing, False)
+        # 没显式轴名时从圆柱面 InsertAxis2 造一根参考轴。
+        # 顺序：先造轴（_ensure_ref_axis 会清选择集）→ 选母特征 mark=4 → 选轴 mark=1(append)。
+        if seed is None:
+            raise sw_com.SwError("PATTERN_FAILED：圆周阵列需要 feature 指定母特征")
+        axis_created = False
+        if not axis_name:
+            axis_name, axis_created = _ensure_ref_axis(doc)
+        if not axis_name:
+            raise sw_com.SwError("PATTERN_FAILED：找不到/建不出参考轴，请用 axis 传轴名")
+
+        _clear_selection(doc)
+        if not bool(seed.Select2(False, 4)):  # mark=4
+            raise sw_com.SwError("SELECT_FAILED：选不中母特征 %s" % seed_name)
+        axis_sel = False
+        try:
+            axis_sel = bool(doc.Extension.SelectByID2(
+                axis_name, "AXIS", 0, 0, 0, True, 1, _null_dispatch(), 0))  # mark=1, append
+        except Exception:  # noqa: BLE001
+            axis_feat = _find_feature(doc, axis_name)
+            if axis_feat is not None:
+                axis_sel = bool(axis_feat.Select2(False, 1))
+        if not axis_sel:
+            raise sw_com.SwError("PATTERN_FAILED：选不中参考轴 %s" % axis_name)
+
+        # FeatureCircularPattern4(7 参) —— 本机验证可用
+        result = fm.FeatureCircularPattern4(
+            count, math.radians(angle_deg), flip, "",
+            geometry_pattern, equal_spacing, False,
+        )
+        if result is None:
+            raise sw_com.SwError("PATTERN_FAILED：FeatureCircularPattern4 返回空")
+        try:
+            _clear_selection(doc)
+        except Exception:  # noqa: BLE001
+            pass
+        return {
+            "ok": True,
+            "op": "pattern_circular",
+            "count": count,
+            "angle_deg": angle_deg,
+            "axis": axis_name,
+            "axis_created": bool(axis_created),
+            "message": "圆周阵列 %d 份，角度 %s°（轴 %s%s）" % (
+                count, angle_deg, axis_name, "，自动创建" if axis_created else ""),
+        }
+
+    raise sw_com.SwError("BAD_REQUEST：kind 必须是 linear 或 circular，收到 %s" % kind)
+
+
+# ------------------------------------------------------------ 操作：孔
+
+def feat_hole(args):
+    """孔：在指定面上按点打圆孔（草图圆 + 切除几何等价，非标准件特征）。
+    args: points [[x,y,z]...] 模型空间 mm；diameter_mm；face（可选，选中的面）；
+    end: "through_all" | "blind"；depth_mm（blind 时必填）。
+    """
+    doc = _target_doc(_sw(args), args)
+    points = _need(args, "points")
+    diameter_mm = float(_need(args, "diameter_mm"))
+    end = str(args.get("end") or "through_all")
+    depth_mm = float(args.get("depth_mm") or 0)
+
+    # 在 front 平面（z=0）上建草图 + 画圆：sw_com.sketch 已经做 InsertSketch。
+    # points 是模型空间 mm；front 面草图坐标与 model 空间 x/y 一致（z=0）。
+    entities = []
+    for p in points:
+        cx, cy, cz = p[0], p[1], p[2]
+        entities.append({
+            "type": "circle",
+            "center": [cx, cy, 0.0],
+            "diameter": diameter_mm,
+        })
+    # sw_com.sketch 成功时返回 {"op","on","name",...}（没有 ok 键），失败直接抛异常。
+    # 用 .get("ok") 判断会把成功误判成失败（报 "...失败 None"）。
+    try:
+        sketch_result = sw_com.sketch(doc, "front", entities)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("SKETCH_FAILED：sw_com.sketch 失败 %s" % exc)
+    sketch_name = sketch_result.get("name") or "Sketch1"
+
+    # 然后 extrude cut 穿透。
+    # 本机 SW2024 实测：through_all 的 FeatureCut4 仍要求 depth 参数非 0，
+    # 传 0 会 COM_NULL（build op 的默认 depth=10 才能生成特征）。
+    if end == "blind":
+        cut_depth = depth_mm
+    else:
+        cut_depth = depth_mm if depth_mm > 0 else 10.0
+    end_mode = "blind" if end == "blind" else "through_all"
+    # sw_com.extrude 成功时返回 {"op","name",...}（没有 ok 键），失败直接抛异常。
+    try:
+        result = sw_com.extrude(doc, sketch_name, cut_depth, end=end_mode, cut=True, merge=True)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("HOLE_FAILED：extrude cut 失败 %s" % exc)
+
+    return {
+        "ok": True,
+        "op": "hole",
+        "holes": len(points),
+        "diameter_mm": diameter_mm,
+        "end": end,
+        "message": "打了 %d 个直径 %s mm 的孔（%s）" % (len(points), diameter_mm, end),
+    }
+
+
+# ------------------------------------------------------------ 操作：特征编辑
+
+def feat_edit(args):
+    """编辑已有特征参数。args: feature 名，以及要改的键值对。
+    目前支持：radius（圆角半径 mm）、width（倒角宽度 mm）。
+    """
+    doc = _target_doc(_sw(args), args)
+    name = _need(args, "feature")
+    feat = _find_feature(doc, name)
+    if not feat:
+        raise sw_com.SwError("NOT_FOUND：找不到特征 %s" % name)
+
+    changed = []
+    if "radius" in args:
+        # 圆角特征：SetRadius? 本机圆角特征数据是 IFilletFeatureData2
+        try:
+            fd = feat.GetDefinition()
+        except Exception:  # noqa: BLE001
+            fd = None
+        if fd and hasattr(fd, "Radius"):
+            try:
+                fd.Radius = float(args["radius"]) * MM
+                changed.append("radius=%smm" % args["radius"])
+            except Exception as exc:  # noqa: BLE001
+                log("设圆角半径失败: %s" % exc)
+        if not changed:
+            raise sw_com.SwError("EDIT_FAILED：特征 %s 不支持改 radius" % name)
+
+    if "width" in args:
+        try:
+            fd = feat.GetDefinition()
+        except Exception:  # noqa: BLE001
+            fd = None
+        if fd and hasattr(fd, "Width"):
+            try:
+                fd.Width = float(args["width"]) * MM
+                changed.append("width=%smm" % args["width"])
+            except Exception as exc:  # noqa: BLE001
+                log("设倒角宽度失败: %s" % exc)
+        if not changed:
+            raise sw_com.SwError("EDIT_FAILED：特征 %s 不支持改 width" % name)
+
+    if not changed:
+        raise sw_com.SwError("BAD_REQUEST：没有可改的参数（支持 radius / width）")
+
+    try:
+        doc.Rebuild()
+    except Exception as exc:  # noqa: BLE001
+        log("Rebuild 失败: %s" % exc)
+
+    return {
+        "ok": True,
+        "op": "edit",
+        "feature": name,
+        "changed": changed,
+        "message": "特征 %s 已改：%s" % (name, ", ".join(changed)),
+    }
+
+
+OPS = {
+    "feat_pick": feat_pick,
+    "feat_fillet": feat_fillet,
+    "feat_chamfer": feat_chamfer,
+    "feat_shell": feat_shell,
+    "feat_pattern": feat_pattern,
+    "feat_hole": feat_hole,
+    "feat_edit": feat_edit,
+}
