@@ -1,8 +1,8 @@
 # 工具一览与未竟目标
 
-2026-12-09 · dsh-sw-forge 五包 39 个工具（**core 0.1.4，其余四包 0.1.3**；装配/干涉/BOM/参数扫描为 2026-12-09 新增） · 真机 SW2024 验收结论
+2026-12-09 · dsh-sw-forge 五包 39 个工具（**五包统一 0.1.4**（GitHub 发版统一口径）；装配/干涉/BOM/参数扫描为 2026-12-09 新增） · 真机 SW2024 验收结论
 
-> **版本口径（2026-12-09）**：core 抬到 `0.1.4`（新增 `assembly`/`interference`/`bom`/`study` 四个 op）；feature / surface / mesh / param 仍 `0.1.3`。下一次整体发版时五包再统一。
+> **版本口径（2026-12-10 发版统一）**：五包统一抬到 `0.1.4`——core 新增 `assembly`/`interference`/`bom`/`study` 四个 op（py 层 SW2024 实机验过，DSH 会话待验），feature/surface/mesh/param 对齐同号；根 `package.json` 补上 `packages/feature` 工作区、四个子包声明 `peerDependencies: dsh-sw-forge ^0.1.4`、`engines` 加 `os: win32`。
 >
 > **计数口径（2026-12-09 核）**：对外注册工具 **39 个**（core 18 / feature 7 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **40 个**（core 18 含 `journal`/`journal_mark`、feature 7、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 40。
 

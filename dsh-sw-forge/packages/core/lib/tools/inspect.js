@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 看：质量属性、包围盒、特征树、截图。
  *
  * 三验里的两验在这里落地——体积面积算不算得对（inspect），形状是不是你要的（view）。
@@ -102,7 +102,8 @@ export function makeDeliverTools({ call, ctx, getAttachments }) {
       timeoutMs: 120_000,
       async execute(args, exec) {
         try {
-          const target = args.path || defaultShotPath(args.path)
+          const target =
+            args.path || process.env.SW_FORGE_SHOTS_DIR || defaultShotPath()
           const d = await call('view', { ...args, path: target }, exec)
 
           const lines = [`看图：${d.path}（${d.width}×${d.height}，${fmtBytes(d.bytes)}）`]

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 文档三件套：新建、打开、保存。
  *
  * 三个社区主力插件都有这三样，而且都踩过同样的坑：
@@ -140,7 +140,7 @@ export function makeDocumentTools({ call }) {
           },
           outDir: {
             type: 'string',
-            description: '自动落盘目录，默认 D:\\DSH-MODELING\\work\\out。',
+            description: '自动落盘目录，默认 work\\out；可用环境变量 SW_FORGE_OUT_DIR 覆盖。',
           },
           force: {
             type: 'boolean',
