@@ -24,8 +24,9 @@
 | `sw_forge_new` | 新建零件/装配/工程图（带文档预算守卫） |
 | `sw_forge_open` | 打开已有文件，默认只读；打开后显式激活文档（`activated` 字段） |
 | `sw_forge_build` | 多步建模：`sketch` / `extrude` / `cut` / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% |
-| `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树 |
-| `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制） |
+| `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树。**2026-12-10 报回退**：有会话里只回特征树/标题、不回体积与 bbox（量只能从 `view` 图注拿），原因待查 |
+| `sw_forge_sketch_face` | 在实体面上建草图（配合 `build` 的 `cut` 开侧壁孔）；已注册，只差一次会话内验收 |
+| `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制）。**注意**：另存后文件被 SW 持锁，外部 `Get-FileHash` 读不了，要用共享读句柄或先 `close` 再读 |
 | `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF 导出 |
 | `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注；要文字结论再交 `vision_describe` |
@@ -33,7 +34,7 @@
 | `sw_forge_log_mark` | 往流水账里插一条人工标记（"开始做杯子"），不动模型 |
 | `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
 | `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读；`sketch="草图2"` 指定标注哪张草图（留空取第一张）。**实测 120×80 矩形两个方向都出（`D1@草图1=120`、`D2@草图1=80`）**，但别默认次次两个方向都有（见 docs §5 #12） |
-| `sw_forge_assembly` | 装配组件账：`list` 列组件（名称/路径/配置/固定/压缩）、`insert` 插零件或子装配（x/y/z 是期望 mm，**SW 会自己对齐，实际位置看返回的 `atMm`**）、`fix`/`float` 固定/浮动。**本版无 mate**：精确摆位要先在 SolidWorks 里配合好 |
+| `sw_forge_assembly` | 装配组件账与配合：`list` 列组件（名称/路径/配置/固定/压缩）、`insert` 插零件或子装配（x/y/z 是期望 mm，**SW 会自己对齐，实际位置看返回的 `atMm`**）、`fix`/`float` 固定/浮动、`mate` 建配合（v1 只支持两个组件的基准面：`{mate_type, a:{component,plane}, b:{component,plane}, distance_mm, angle_deg, flip, align}`；返回配合名与配合后两侧位置，配合数读不到报 null） |
 | `sw_forge_interference_detection` | 装配干涉检查：重叠组件对 + 重叠体积 mm³，`verdict` 直接给"无干涉/有 N 处"。体积随摆位变，不能反推零件尺寸 |
 | `sw_forge_bill_of_materials` | 物料明细：按"文件+配置"聚合数量，压缩件不计；`itemCount` 是条目数、`instanceCount` 是件数 |
 | `sw_forge_design_study` | 参数扫描：≤50 个尺寸变体逐个设值、重建、读体积/包围盒，结束恢复原值；**真机实测**板 100×100×20，t=10→100000、t=40→400000、恢复 200000 全对 |
@@ -94,7 +95,8 @@
 
 - **39 个注册，37 个可用**：`feat_edit` 受限（后期绑定 COM 下写入不持久），`sketch_face` 已注册、只差一次会话内验收；`mesh_to_surface` 封存未注册
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
-- 仪表盒底壳验收 5/6 已通：模型加了 `草图1`(120×80)/`草图2`(130×90) 两组尺寸 + `"D1@草图2" = "D1@草图1" + 10`，改 120→140 后包围盒 **150×90×45**、重建零错误
+- 仪表盒底壳验收 **6/6 全过**（2026-12-10 第二轮）：`草图1`(120×80) + `草图2`(130×90) 各标尺寸，加方程 `"D1@草图2" = "D1@草图1" + 10`，改 `D1@草图1` 120→140 后法兰自动跟到 150，bbox **150×90×45**、体积 108,509.8 mm³、特征树 33 项、重建零错误。交付件 `assets\gear\仪表盒底壳-参数化150.SLDPRT`
+- **方程语法的坑**：`Add2` 要求式子里的尺寸名带英文双引号；写成命名方程（如 `长度 = 140`，名字不带引号）会 `EQUATION_FAILED` / 返 -1。通道一直是通的，是语法问题
 - feature 0.4.0 真机（2026-12-08）：6 个工具逐个过；测试板 100×80×10，圆角 R5→79082.41736886602 mm³、倒角 W2→79650.66666666669 mm³、2 mm 抽壳→21616.10543605146 mm³、圆周 4 份/线性 3 份阵列成功、4×Ø8 贯通孔成功
 - L0→L5 五级全过：新建闭环 60×40×8 板体积 19200 mm³ 回读自洽，STEP/BMP/PDF 生成，装配层级与 94 特征可读
 - 生命周期闭环（0.3.0 新增）：40×30×10 板体积 12000 mm³ → save 67846 bytes → close

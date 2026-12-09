@@ -11,15 +11,16 @@
 不需要单独的 python 进程。再开一个包就要再加一条 bundles 项、再重启一次
 DSH，收益不抵成本。
 
-不在这里的：装配**配合**（mate）。它要跨组件选面、要处理对齐/翻转，
-坑比"插入+固定"多一个量级，单独排期——本轮先把"能装、能量、能查重、
-能扫参数"这四件事做出来。
+不在这里的：装配配合 v1 已进 `assembly` 的 `mate` 子动作（2026-12-10），
+只支持"两个组件内基准面"（front/top/right 别名）；面/边等实体选择、
+剖切配合、距离限制（limit mate）都还没做。
 
 错误口径沿用 "CODE: 一句话"，码表与 dsh-solidworks 对齐：
   WRONG_DOC_TYPE / FILE_NOT_FOUND / NO_ACTIVE_DOC / BAD_REQUEST /
   COM_NULL / COM_ERROR / TIMEOUT
 """
 
+import math
 import os
 import time
 
@@ -271,9 +272,240 @@ def assembly(args):
             "count": len(done),
         }
 
+    if action == "mate":
+        return _mate(doc, args)
+
     raise sw_com.SwError(
-        "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float；配合 mate 暂未提供）" % action
+        "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float / mate）" % action
     )
+
+
+# ------------------------------------------------------------ mate
+
+# swMateType_e（SW2024）：文档值，不依赖常量表
+MATE_TYPES = {
+    "coincident": 0, "concentric": 1, "perpendicular": 2, "parallel": 3,
+    "tangent": 4, "distance": 5, "angle": 6, "lock": 7, "symmetric": 8,
+}
+# swMateAlign_e：closest=2, aligned=0, anti=1
+MATE_ALIGNS = {"closest": 2, "aligned": 0, "anti": 1, "anti_aligned": 1,
+               "anti-aligned": 1, "反向": 1}
+MATE_ERRORS = {
+    0: "成功", 1: "未知错误", 2: "实体类型不支持", 3: "配合类型不支持",
+    4: "对齐方式不支持", 5: "选择无效", 6: "过约束", 7: "几何冲突",
+}
+# 中文模板只有三个基准面；bottom/back/left 靠方向反着用同一个面
+PLANE_ALIAS = {
+    "front": "front", "前视": "front", "前视基准面": "front",
+    "top": "top", "上视": "top", "上视基准面": "top",
+    "right": "right", "右视": "right", "右视基准面": "right",
+    "bottom": "top", "下视": "top", "下视基准面": "top",
+    "back": "front", "后视": "front", "后视基准面": "front",
+    "left": "right", "左视": "right", "左视基准面": "right",
+}
+PLANE_CN = {"front": "前视基准面", "top": "上视基准面", "right": "右视基准面"}
+
+
+def _assembly_stem(doc):
+    """装配体在 SelectByID2 里用"标题去掉扩展名"作后缀（不是文件名，也不带 .sldasm）。"""
+    title = str(sw_com.doc_title(doc) or "")
+    return os.path.splitext(title)[0] or title
+
+
+def _plane_name(comp, plane):
+    """组件内基准面的中文名。默认模板就是三张，别名不够时原样返回让 SW 去判。"""
+    alias = str(plane or "front").strip()
+    key = PLANE_ALIAS.get(alias.lower(), PLANE_ALIAS.get(alias, None))
+    if key:
+        return PLANE_CN[key]
+    return alias
+
+
+def _plane_ref(doc, comp, plane):
+    """`前视基准面@Part1-1@装配体1` —— SolidWorks 的组件内实体引用格式。"""
+    return "%s@%s@%s" % (_plane_name(comp, plane), _comp_name(comp), _assembly_stem(doc))
+
+
+def _empty_callout():
+    """SelectByID2 的 Callout 入参：必须是**空 DISPATCH**。
+
+    2026-12-10 实测（同一份文档上逐个试）：
+      None / pythoncom.Empty / VARIANT(VT_EMPTY) / VARIANT(VT_NULL)
+        → 全部 -2147352571「类型不匹配」，subcode 8（就是 Callout 这一位）
+      VARIANT(VT_DISPATCH, None) → True
+    sw_com 注释 10 里 SaveAs 的 ExportData 也是同一个坑。缓存复用，别每次新建。
+    """
+    if not hasattr(_empty_callout, "_v"):
+        import pythoncom
+        from win32com.client import VARIANT
+        _empty_callout._v = VARIANT(pythoncom.VT_DISPATCH, None)
+    return _empty_callout._v
+
+
+def _selection_count(doc):
+    try:
+        return int(sw_com._value(sw_com._value(doc, "SelectionManager"),
+                                 "GetSelectedObjectCount2", -1) or 0)
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def _mate(doc, args):
+    """在两个组件的基准面之间建配合（v1 只认基准面）。
+
+    a / b 两种写法都收：
+      {"component": "Part1-1", "plane": "front"}
+      {"component": "Part1-1", "plane": "前视基准面"}
+    参数形状照 pan-318 `Program.cs:2192` 的 AddMate5（14 个位置入参 + 1 个 out errorStatus）。
+    """
+    mtype = str(args.get("type") or args.get("mate_type") or "coincident").strip().lower()
+    if mtype not in MATE_TYPES:
+        raise sw_com.SwError(
+            "BAD_REQUEST：type=%s 不支持（可选 %s）" % (mtype, " / ".join(sorted(MATE_TYPES)))
+        )
+    align_key = str(args.get("align") or "closest").strip().lower()
+    align = MATE_ALIGNS.get(align_key, 2)
+    flip = bool(args.get("flip", False))
+    # pan-318 的约定：AddMate5 第 3 参（Flip）恒 false，翻转走 align=anti(1)。
+    if flip and args.get("align") is None:
+        align = MATE_ALIGNS["anti"]
+        align_key = "anti"
+    distance_mm = float(args.get("distance_mm", args.get("distance", 0.0)) or 0.0)
+    angle_deg = float(args.get("angle_deg", args.get("angle", 0.0)) or 0.0)
+    if mtype == "distance" and abs(distance_mm) == 0.0 and not args.get("distance_mm"):
+        distance_mm = 0.0  # 0 mm 贴合也是合法配合（等价 coincident），不拦
+    if mtype == "angle" and angle_deg == 0.0:
+        raise sw_com.SwError("BAD_REQUEST：angle 配合需要 angle_deg（度）")
+
+    sides = []
+    for key in ("a", "b", "first", "second"):
+        if key in args and isinstance(args[key], dict):
+            sides.append(args[key])
+    if len(sides) < 2:
+        raise sw_com.SwError(
+            "BAD_REQUEST：mate 需要 a 与 b 两个对象，各写 "
+            '{"component":"Part1-1","plane":"front"}'
+        )
+    comps = _components(doc, top_only=True)
+    if not comps:
+        raise sw_com.SwError("NO_COMPONENT：装配体里还没有组件（先 action=insert 插两个零件）")
+    names = [_comp_name(c) for c in comps]
+    chosen = []
+    for side in sides[:2]:
+        wanted = str(side.get("component") or side.get("name") or "").strip()
+        hit, _missing = _match_component(comps, [wanted]) if wanted else ([], [])
+        if not hit:
+            raise sw_com.SwError(
+                "BAD_REQUEST：找不到组件 %r（当前：%s）" % (wanted, ", ".join(names))
+            )
+        chosen.append((hit[0], str(side.get("plane") or side.get("face") or "front")))
+    if _comp_name(chosen[0][0]) == _comp_name(chosen[1][0]):
+        raise sw_com.SwError("BAD_REQUEST：a 与 b 指向同一个组件，配合至少需要两个组件")
+
+    # 选两个基准面：第一个不 append，第二个 append。
+    # Callout 必须是**空 DISPATCH**：2026-12-10 实测 None / pythoncom.Empty /
+    # VARIANT(VT_EMPTY) / VARIANT(VT_NULL) 全部报 -2147352571（参数 8 类型不匹配），
+    # 只有 VARIANT(VT_DISPATCH, None) 返回 True——和 sw_com 注释 10 里 SaveAs 的
+    # ExportData 是同一个坑。清选择用 doc.ClearSelection2：装配文档下拿到的
+    # SelectionManager 在 late binding 里不暴露 ClearSelection2。
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    refs = []
+    for index, (comp, plane) in enumerate(chosen):
+        ref = _plane_ref(doc, comp, plane)
+        refs.append(ref)
+        ok = False
+        try:
+            ok = bool(doc.Extension.SelectByID2(ref, "PLANE", 0.0, 0.0, 0.0,
+                                                index > 0, 0, _empty_callout(), 0))
+        except Exception as exc:  # noqa: BLE001
+            raise sw_com.SwError(
+                "COM_ERROR：选 %s 失败（%s: %s）" % (ref, type(exc).__name__, exc)
+            )
+        if not ok:
+            raise sw_com.SwError(
+                "SELECT_FAILED：选不中基准面 %r。组件内基准面的名字是"
+                "「前视基准面/上视基准面/右视基准面」，传 front/top/right 即可；"
+                "如果这个组件不是默认模板或改了名，先 action=list 看组件名。" % ref
+            )
+    selected = _selection_count(doc)
+    mates_before = _mate_count(doc)
+
+    strike = (MATE_TYPES[mtype], align, False,
+              distance_mm * MM, distance_mm * MM, distance_mm * MM,
+              0.0, 0.0,
+              math.radians(angle_deg), math.radians(angle_deg), math.radians(angle_deg),
+              False, False, 0)
+    attempts = []
+    mate_obj = None
+    # 14 个位置入参照 pan-318 `Program.cs:2192`：type, align, flip, 三个 distance,
+    # 两个 0, 三个 angle, 两个 False, 一个 0；第 15 个是 out errorStatus，必须 byref。
+    payload = strike + (sw_com._byref_int(0),)
+    try:
+        raw = sw_com._value(doc, "AddMate5", *payload)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError(
+            "COM_ERROR：AddMate5 失败（%s: %s）。组件可能已被固定在同一位置，"
+            "或这两个基准面的法向已经共面" % (type(exc).__name__, exc)
+        )
+    if isinstance(raw, (tuple, list)):
+        mate_obj = raw[0] if raw else None
+    else:
+        mate_obj = raw
+    if mate_obj is not None:
+        attempts.append("doc-15: ok")
+
+    mates_after = _mate_count(doc)
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    if mate_obj is None or mate_obj is False:
+        raise sw_com.SwError(
+            "MATE_FAILED：%s 配合没建成（选中 %s 个对象，配合数 %s→%s）。"
+            "常见原因：两个基准面互相平行但翻转要求不同（试 flip=true）、"
+            "组件已被固定、或选中的不是基准面"
+            % (mtype, selected, mates_before, mates_after)
+        )
+    error = -1  # out errorStatus 在 pywin32 late binding 下不回填，只以 mate 对象是否存在判定
+    mate_name = ""
+    try:
+        mate_name = str(sw_com._value(mate_obj, "Name"))
+    except Exception:  # noqa: BLE001
+        mate_name = ""
+    after = {}
+    for side, (comp, _plane) in zip(("a", "b"), chosen):
+        after[side] = _comp_position(comp)
+    return {
+        "action": "mate",
+        "assembly": sw_com.doc_title(doc),
+        "type": mtype,
+        "align": align_key,
+        "flip": flip,
+        "distance_mm": distance_mm,
+        "angle_deg": angle_deg,
+        "selection": refs,
+        "selectedCount": selected,
+        "mate": mate_name or "(未命名)",
+        "error": error,
+        "errorName": "mate 对象已返回（out errorStatus 在 late binding 下不可读，不代表失败）",
+        "matesBefore": mates_before,
+        "matesAfter": mates_after,
+        "componentsAfterMm": after,
+        "attempts": attempts,
+        "snapshot": _snap(doc),
+    }
+
+
+def _mate_count(doc):
+    """配合数。装配文档上 GetMates 在本机 late binding 里不可见，读不到就返回 None
+    （不返回 -1 假装是数字）。"""
+    try:
+        return len(list(sw_com._value(doc, "GetMates") or []))
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _ensure_loaded(sw, path):

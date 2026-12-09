@@ -1,8 +1,10 @@
 /**
  * 装配、干涉、BOM、参数扫描 —— 核心包补齐的四格。
  *
- * 与 dsh-solidworks 的差别：那边 sw_assemble 带 mate（配合），这边只做
- * 插入/固定/浮动；精确摆位要靠配合，配合排在下一批（见 assets/plans）。
+ * sw_forge_assembly 的 action：
+ *   list / insert / fix / float —— 组件账
+ *   mate —— 装配配合（2026-12-10 落地，v1 只支持“两个组件内基准面”）
+ * 配合靠组件内基准面名（前视/上视/右视），不是实体面；面/边选择留给后续。
  */
 
 import { defineTool } from '../registry.js'
@@ -17,12 +19,16 @@ function round(n, digits = 2) {
 export function makeAssemblyTools({ call }) {
   const assembly = defineTool({
     name: 'sw_forge_assembly',
-    description: '列装配体组件，或插入已有零件与子装配。',
+    description: '列装配体组件，插入已有零件/子装配，固定或浮动组件，或在两个组件之间建配合（mate）。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
-        action: { type: 'string', enum: ['list', 'insert', 'fix', 'float'], description: '要做什么，默认 list' },
+        action: {
+          type: 'string',
+          enum: ['list', 'insert', 'fix', 'float', 'mate'],
+          description: '要做什么，默认 list；mate=建配合（v1 只支持两个组件的基准面之间）',
+        },
         path: { type: 'string', description: 'insert 时必填：零件/子装配的绝对路径' },
         x: { type: 'number', description: 'insert 的期望 X（mm）' },
         y: { type: 'number', description: 'insert 的期望 Y（mm）' },
@@ -34,6 +40,42 @@ export function makeAssemblyTools({ call }) {
           description: 'fix/float 的目标组件名（Name2 全名或零件名前缀），空=全部',
         },
         top: { type: 'boolean', description: '只看顶层组件，默认 true' },
+        mate_type: {
+          type: 'string',
+          enum: ['coincident', 'concentric', 'perpendicular', 'parallel', 'tangent', 'distance', 'angle', 'lock', 'symmetric'],
+          description: 'mate 时的配合类型，默认 coincident（重合）',
+        },
+        a: {
+          type: 'object',
+          additionalProperties: false,
+          description: 'mate 的第一个对象',
+          properties: {
+            component: { type: 'string', description: '组件名（Name2 全名或零件名前缀）' },
+            plane: {
+              type: 'string',
+              description: '该组件内的基准面：front/top/right，或中文全名 前视基准面/上视基准面/右视基准面',
+            },
+          },
+          required: ['component'],
+        },
+        b: {
+          type: 'object',
+          additionalProperties: false,
+          description: 'mate 的第二个对象，字段同 a',
+          properties: {
+            component: { type: 'string', description: '组件名（Name2 全名或零件名前缀）' },
+            plane: { type: 'string', description: '该组件内的基准面：front/top/right' },
+          },
+          required: ['component'],
+        },
+        distance_mm: { type: 'number', description: 'mate_type=distance 时的间距（mm）' },
+        angle_deg: { type: 'number', description: 'mate_type=angle 时的夹角（度）' },
+        flip: { type: 'boolean', description: '翻转配合方向（等 alignment 取 anti）' },
+        align: {
+          type: 'string',
+          enum: ['closest', 'aligned', 'anti'],
+          description: '对齐方式：closest=SW 自己选（默认）/ aligned=同向 / anti=反向',
+        },
         doc: { type: 'string', description: '目标装配文档；留空用当前活动文档' },
       },
     },
@@ -66,6 +108,23 @@ export function makeAssemblyTools({ call }) {
             `（请求位置 ${want.map((v) => round(v)).join(', ')} mm，SW 会自动对齐，以实际位置为准）`,
             `现在共 ${d.count} 个组件`,
           ]
+          return { text: lines.join('\n') }
+        }
+        if (d.action === 'mate') {
+          const pos = d.componentsAfterMm ?? {}
+          const fmt = (p) => (p ? p.map((v) => round(v)).join(', ') : '未知')
+          const lines = [
+            `建了 ${d.type} 配合：${d.mate}（对齐 ${d.align}${d.flip ? '，翻转' : ''}）`,
+            `选中 ${d.selectedCount} 个基准面：${(d.selection ?? []).join(' × ') || '无'}`,
+          ]
+          if (d.distance_mm) lines.push(`间距 ${round(d.distance_mm)} mm`)
+          if (d.angle_deg) lines.push(`夹角 ${round(d.angle_deg)} °`)
+          lines.push(`配合后位置：a=${fmt(pos.a)}；b=${fmt(pos.b)} mm`)
+          if (d.matesBefore != null || d.matesAfter != null) {
+            lines.push(`配合数 ${d.matesBefore ?? '?'} → ${d.matesAfter ?? '?'}`)
+          } else {
+            lines.push('（配合数读不到：装配文档上 GetMates 在本机不可见）')
+          }
           return { text: lines.join('\n') }
         }
         const skipped = (d.skipped ?? []).map((s) => `${s.name}(${s.why})`)

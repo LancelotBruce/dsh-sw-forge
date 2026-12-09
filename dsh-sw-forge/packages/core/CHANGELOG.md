@@ -37,6 +37,34 @@
 - **未自证**：`loft` 需要异面轮廓，本版没有"建偏移基准面"的工具，两条平行草图凑不出来，只落了代码与错误提示；
   `sweep` 的路径必须从轮廓平面出发，最小验证还没排上。这两者在真机上**尚未跑通，别当已验收**。
 
+### 新增（2026-12-10 第三次增补：装配配合 mate）
+- `sw_forge_assembly` 新增 `action="mate"`（与 list/insert/fix/float 同级），v1 只支持**两个组件内基准面**：
+  - 参数：`{mate_type, a:{component,plane}, b:{component,plane}, distance_mm, angle_deg, flip, align}`
+    （工具层写 `mate_type`，因为 JSON Schema 的 `type` 是关键字；py 层同时认 `type`）。
+  - 组件内基准面引用名 = `<基准面名>@<组件Name2>@<装配体标题去扩展名>`，如 `右视基准面@Part1-1@装配体1`；
+    中文模板名 `前视/上视/右视基准面`，别名 `front/top/right`（另有 bottom→top、back→front、left→right）。
+  - `AddMate5` 按 pan-318 `Program.cs:2192` 的 **14 个位置入参 + 1 个 out errorStatus**：
+    `(mateType, align, Flip, distance×3, 0, 0, angle×3, False, False, 0, byref)`；
+    `swMateType_e` coincident=0…symmetric=8；`swMateAlign_e` aligned=0/anti=1/closest=2。
+    `flip=true` 时走 align=anti，第 3 参（Flip）恒 False（照 pan-318 的约定）。
+- **两个必须记住的 COM 坑（2026-12-10 实测，逐个形状消融）**：
+  1. `SelectByID2` 的 `Callout` 必须是 **`VARIANT(VT_DISPATCH, None)`**。
+     `None` / `pythoncom.Empty` / `VARIANT(VT_EMPTY)` / `VARIANT(VT_NULL)` 全部报
+     `-2147352571 类型不匹配`（subcode 8）。与 `SaveAs` 的 `ExportData` 是同一个坑。
+  2. `AddMate5` 的 out `errorStatus` 必须 byref（`VARIANT(VT_BYREF|VT_I4, 0)`），
+     少了它报"非选择性的参数"，传普通 int 报类型不匹配（subcode 15）。
+     pywin32 下这个 byref 回填拿不到，**只能以 mate 对象是否为 None 判定成败**。
+  3. 装配文档上 `doc.SelectionManager` 在 late binding 里不暴露 `ClearSelection2`、`doc.GetMates` /
+     `doc.GetAssembly` 也取不到——清选择用 `doc.ClearSelection2`，`AddMate5` 直接调 `doc` 即可
+     （不必拿 AssemblyDoc），配合数无法读，只能报 `null`。
+- 实机验收（2026-12-10，`tests\scripts\probe_mate.py`）：两块 60×40×10 板，A 在原点、B 沿 +X 偏 100 mm
+  （干涉 0）→ 两板「右视基准面」coincident → 特征 **`重合1`**，选中 2 个基准面，
+  **B 从 x=70 被拉到 x=-30（位移 100 mm）**，两板完全重合。
+  观察：配合把两板拉到完全重合后，`interference` 报 0 处——配合件之间的"完全重合"被 SW 当
+  coincident 而非干涉，属 SW 行为，不是 mate 失败。
+- **v1 边界**：只认基准面，不认实体面/边/点；没有"按距离限制"(limit mate)、没有剖切配合、
+  没有对称配合的选择语义；同组件自配会被挡（至少两个组件）。
+
 ### 修复
 - `open` 回包补 `op: "open"`，与其它 op 对齐（此前调用方读 `op` 拿到 null）。
 - `registry.defineTool` 给每个 camelCase 参数自动补一个 snake 别名（`readOnly` → `read_only`），并在

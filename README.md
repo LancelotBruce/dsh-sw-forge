@@ -60,7 +60,7 @@ sw_forge_build({ "steps": [
       { "type": "rectangle", "corner": [0,0,0], "opposite": [60,0,40] } ] },
   { "op": "extrude", "sketch": "Sketch1", "depth": 8 }
 ]})
-sw_forge_inspect({})                       // 体积对不上就是画错了，别往下做
+sw_forge_mass_properties({})               // 体积对不上就是画错了，别往下做
 sw_forge_dimension({                       // 自动生成一个基准尺寸 + 核对净间距
   "seg_a": [[0,0,0],[0,0,40]],             // 竖线 → 水平基准
   "seg_b": [[0,0,0],[60,0,0]],             // 横线 → 垂直基准
