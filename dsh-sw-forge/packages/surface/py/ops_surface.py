@@ -38,19 +38,16 @@ from sw_forge_runtime import _sw, _target_doc, _need, log
 # ------------------------------------------------------------ 选择辅助
 
 def _select(ext, name, kind, mark, append):
-    """SelectByID2 的一层薄包装，失败时把尝试过的类型带出来。
+    """SelectByID2 的一层薄包装，失败时返回 False（不抛）。
 
-    Callout 必须是 VT_EMPTY 的 VARIANT；传 Python None 在本机 pywin32 上会被
-    marshal 成 VT_NULL 导致整个调用抛 -2147352571 类型不匹配，SelectByID2
-    就永远返回 False。这里缓存一个 VARIANT 复用。
+    Callout 必须是**空 DISPATCH**：`VT_EMPTY` 与 `None` 在本机 pywin32 上都会被
+    marshal 成错误类型，整个调用抛 -2147352571「类型不匹配」（subcode 8）。
+    （2026-12-10 逐形状消融：None/Empty/VT_EMPTY/VT_NULL 全失败，只 VT_DISPATCH 通。）
+    统一走 `sw_com.empty_dispatch()`，与 core 包共用一个缓存 VARIANT。
     """
-    if not hasattr(_select, "_empty"):
-        import pythoncom
-        from win32com.client import VARIANT
-        _select._empty = VARIANT(pythoncom.VT_EMPTY, None)
     try:
         ok = bool(ext.SelectByID2(name, kind, 0.0, 0.0, 0.0, bool(append),
-                                  int(mark), _select._empty, 0))
+                                  int(mark), sw_com.empty_dispatch(), 0))
     except Exception:  # noqa: BLE001
         ok = False
     return ok
@@ -118,41 +115,76 @@ def _body_name(body):
         return ""
 
 
-def _select_bodies(doc, names, mark=1):
-    """按名字选曲面体；names 为空就全选。返回真正选中的个数。"""
-    targets = _sheet_bodies(doc)
-    if not targets:
-        raise sw_com.SwError("NO_SURFACE_BODY：这个零件里没有曲面体。先做出曲面再来这一步")
-    if names:
-        wanted = {str(n) for n in names}
-        picked = [b for b in targets if _body_name(b) in wanted]
-        missing = wanted - {_body_name(b) for b in picked}
-        if missing:
-            raise sw_com.SwError(
-                "SELECT_FAILED：找不到这些曲面体 %s（现有：%s）"
-                % (", ".join(sorted(missing)), ", ".join(_body_name(b) for b in targets))
-            )
-    else:
-        picked = targets
+def _doc_key(doc):
+    try:
+        return str(sw_com._value(doc, "GetTitle") or "")
+    except Exception:  # noqa: BLE001
+        return ""
 
-    # body 是 pywin32 返回 tuple 后的 Python 实例，直接 body.Select2() 会报
-    # "The Python instance can not be converted to a COM object"。
-    # 曲面体没有独立特征树节点，但它的名字就是生成它的特征名，改用
-    # find_feature(doc, name).Select2() —— 与草图选择同一条稳定路径。
-    picked_names = [_body_name(b) for b in picked]
+
+# 本机拿不到曲面体句柄（见 _select_bodies），只能靠名字选。
+# 名字的唯一可靠来源是"刚建它的那个 op"的返回值，所以在这里按文档记一次。
+_LAST_SURFACE = {}
+
+
+def _remember_surface(doc, feat):
+    name = ""
+    try:
+        name = str(sw_com._value(feat, "Name") or "") if feat is not None else ""
+    except Exception:  # noqa: BLE001
+        name = ""
+    if name:
+        _LAST_SURFACE[_doc_key(doc)] = name
+    return name
+
+
+def _selection_count(doc):
+    try:
+        return int(sw_com._value(doc.SelectionManager, "GetSelectedObjectCount2", -1) or 0)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _surface_names(doc, given):
+    """要选哪些曲面：显式给的优先，否则用同文档里刚建的那个。"""
+    names = [str(n) for n in (given or []) if str(n).strip()]
+    if names:
+        return names
+    last = _LAST_SURFACE.get(_doc_key(doc))
+    return [last] if last else []
+
+
+def _select_bodies(doc, names, mark=1):
+    """按名字选曲面体特征；返回真正选中的个数。
+
+    2026-12-10 真机实测矩阵（这台的 pywin32 晚绑定 + SW2024）：
+      GetBodies2(0/1, True/False) 恒 None      —— 拿不到 body 句柄
+      GetSelectedObject6 返回的对象不可调用    —— 拿到的句柄没有方法
+      feature.GetBody/GetBody2                 —— FeatureByName 查不到曲面特征，无从谈起
+      SelectByID2(name, "SURFACEBODY")/SOLIDBODY/BODYFEATURE/REFSURFACE 全 False、count 0
+      SelectByID2(name, "SURFACEBODYFEATURE")  → **COM 返回 False，但 count=1、type=25**
+    所以成败只能看选择集计数，"返回 False" 不能当失败。
+    """
+    targets = _surface_names(doc, names)
+    if not targets:
+        raise sw_com.SwError(
+            "NO_SURFACE_BODY：不知道该选哪个曲面。先在一次会话里用 surf_revolve/surf_sweep/"
+            "surf_loft/surf_fill 建出曲面，再传 bodies=[曲面特征名]"
+        )
+    ext = doc.Extension
     count = 0
-    for index, name in enumerate(picked_names):
-        feat = sw_com.find_feature(doc, name) if name else None
-        if feat is None:
-            log("选曲面体 %s 失败：特征树里找不到同名特征" % name)
-            continue
-        try:
-            if bool(feat.Select2(index > 0, int(mark))):
-                count += 1
-        except Exception as exc:  # noqa: BLE001
-            log("选曲面体 %s 失败: %s" % (name, exc))
+    for name in targets:
+        before = _selection_count(doc)
+        _select(ext, name, "SURFACEBODYFEATURE", mark, append=count > 0)
+        if _selection_count(doc) > before:
+            count += 1
+        else:
+            log("曲面 %s 没选上（选择集计数没变）" % name)
     if count == 0:
-        raise sw_com.SwError("SELECT_FAILED：曲面体一个都没选上")
+        raise sw_com.SwError(
+            "SELECT_FAILED：这些名字都不是曲面：%s。曲面特征名见 surf_* 的返回值"
+            % "、".join(targets)
+        )
     return count
 
 
@@ -162,10 +194,7 @@ def _report(doc, feat, note=""):
     """任何曲面特征做完都走这里：回读特征名、实体类型、面积、体积。"""
     data = {"ok": True}
     if feat is not None:
-        try:
-            data["feature"] = str(sw_com._value(feat, "Name") or "?")
-        except Exception:  # noqa: BLE001
-            data["feature"] = "?"
+        data["feature"] = _remember_surface(doc, feat) or "?"
     try:
         sw_com._value(doc, "EditRebuild3")
     except Exception:  # noqa: BLE001
@@ -177,10 +206,22 @@ def _report(doc, feat, note=""):
                 data[key] = snap[key]
     except Exception as exc:  # noqa: BLE001
         log("geometry_snapshot 失败: %s" % exc)
+    # 曲面特征真的进文档了吗？SW 把曲面体挂在「曲面实体」文件夹的子链上，
+    # FirstFeature / GetFirstSubFeature 都遍历不到它（实测树里 19 项没有它），
+    # GetBodies2 又恒 None，所以只有两个可信判据：GetFeatureCount 和按名字能不能选中。
     try:
-        data["bodies"] = len(_sheet_bodies(doc))
+        data["featureCount"] = int(sw_com._value(doc, "GetFeatureCount") or 0)
     except Exception:  # noqa: BLE001
         pass
+    name = data.get("feature") or ""
+    if name and name != "?":
+        try:
+            sw_com._clear_selection(doc)
+            _select(doc.Extension, name, "SURFACEBODYFEATURE", 0, False)
+            data["bodies"] = 1 if _selection_count(doc) > 0 else 0
+            sw_com._clear_selection(doc)
+        except Exception:  # noqa: BLE001
+            pass
     if note:
         data["note"] = note
     return data
@@ -364,7 +405,13 @@ def surf_stitch(args):
     fm = doc.FeatureManager
     # (UseGapFilters, TryToFormSolid, MergeEntities, KnitTolerance, MaxValueForGapRange)
     feat = fm.InsertSewRefSurface(True, form_solid, True, tol, max(tol * 10.0, tol + 0.01))
-    _fail_feature(feat, "缝合曲面", "选了 %d 个曲面体 mark1，公差 %s mm" % (count, tol))
+    if feat is None:
+        raise sw_com.SwError(
+            "SEW_NO_BODY：选中了 %d 个曲面（mark1，公差 %s mm），SW 仍拒绝缝合。"
+            "原因见 CHANGELOG：选择集里只有「曲面体特征」，本机拿不到真正的曲面体/面句柄"
+            "（GetBodies2 恒 None、GetSelectedObject6 返回的对象不可调用、特征树遍历不到曲面节点）。"
+            % (count, tol)
+        )
     note = "缝成实体" if form_solid else "仍为曲面"
     return _report(doc, feat, note=note)
 
@@ -391,13 +438,22 @@ def surf_thicken(args):
 
     fm = doc.FeatureManager
     # (Thickness, Direction, FaceIndex, FillVolume, Merge, UseFeatScope, UseAutoSelect)
+    # 参数个数 7 是 2026-12-10 逐个数消融出来的（1~6 报「非选择性的参数」，8+ 报「无效的参数数目」）。
     feat = fm.FeatureBossThicken(
         thickness, direction, 0,
         not bool(args.get("merge", False)),
         bool(args.get("merge", False)),
         False, True,
     )
-    _fail_feature(feat, "曲面加厚", "厚度 %s mm，方向 %s" % (thickness, args.get("direction") or "side1"))
+    if feat is None:
+        raise sw_com.SwError(
+            "THICKEN_NO_BODY：选中了曲面 %s，SW 仍拒绝加厚（厚度 %s mm，方向 %s）。"
+            "根因是选择集里只有「曲面体特征」，拿不到曲面体/面句柄 —— "
+            "GetBodies2 恒 None、GetSelectedObject6 返回的对象没有方法、"
+            "FeatureByName 查不到曲面特征、SelectByID2 的 SURFACEBODY/坐标选面、"
+            "SelectByRay 都选不中。换实体建模路线，或在 SW 里手工加厚。"
+            % (args.get("bodies") or "（同上一步）", thickness, args.get("direction") or "side1")
+        )
     return _report(doc, feat)
 
 

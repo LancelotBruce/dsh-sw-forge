@@ -438,6 +438,34 @@ def _byref_int(value: int = 0):
     return VARIANT(pythoncom.VT_BYREF | pythoncom.VT_I4, int(value))
 
 
+def empty_dispatch():
+    """`SelectByID2` / `AddMate5` 这类接口要的"空 DISPATCH"入参。
+
+    2026-12-10 实测矩阵（同一份文档上逐形状消融，subcode 全落在第 8 位 Callout）：
+      None / pythoncom.Empty / VARIANT(VT_EMPTY) / VARIANT(VT_NULL)
+        → -2147352571「类型不匹配」
+      VARIANT(VT_DISPATCH, None) → True
+    `surface` 包此前用 VT_EMPTY 的写法是无效配方，已改为调用本函数。
+    """
+    if not hasattr(empty_dispatch, "_v"):
+        empty_dispatch._v = VARIANT(pythoncom.VT_DISPATCH, None)
+    return empty_dispatch._v
+
+
+def select_by_id2(doc, name, kind, append: bool = False, mark: int = 0) -> bool:
+    """按名字选对象，True/False，不抛异常。
+
+    本机 pywin32 下 `SelectByID2` 的 Callout 必须给空 DISPATCH（见 empty_dispatch），
+    否则无论选什么名字都返回失败/抛类型不匹配。
+    """
+    try:
+        return bool(doc.Extension.SelectByID2(str(name), str(kind), 0.0, 0.0, 0.0,
+                                             bool(append), int(mark), empty_dispatch(), 0))
+    except Exception as exc:  # noqa: BLE001
+        log("SelectByID2(%s, %s) 失败: %s" % (name, kind, exc))
+        return False
+
+
 def _doc_type(doc) -> int:
     try:
         return int(_value(doc, "GetType"))
@@ -736,30 +764,61 @@ def sw_memory_mb() -> int | None:
         return None
 
 
-def tree_items(doc) -> list[tuple[str, str, Any]]:
-    """特征树里（去掉文件夹）的 (名字, 类型, 特征对象)，保持树里的顺序。"""
-    items: list[tuple[str, str, Any]] = []
+def _feature_key(feat):
+    """特征去重键。优先 GetID，退化到 (名字, 类型)。"""
     try:
-        feat = _value(doc, "FirstFeature")
+        return ("id", int(_value(feat, "GetID")))
     except Exception:  # noqa: BLE001
-        return items
-    guard = 0
-    while feat is not None and guard < 2000:
-        guard += 1
         try:
-            name = str(_value(feat, "Name"))
+            return ("nm", str(_value(feat, "Name")), str(_value(feat, "GetTypeName2")))
         except Exception:  # noqa: BLE001
-            name = "?"
-        try:
-            kind = str(_value(feat, "GetTypeName2"))
-        except Exception:  # noqa: BLE001
-            kind = "?"
-        if kind not in TREE_SKIP_TYPES:
-            items.append((name, kind, feat))
-        try:
-            feat = _value(feat, "GetNextFeature")
-        except Exception:  # noqa: BLE001
-            break
+            return ("obj", id(feat))
+
+
+def tree_items(doc) -> list[tuple[str, str, Any]]:
+    """特征树里（去掉文件夹）的 (名字, 类型, 特征对象)，保持树里的顺序。
+
+    **必须递归子特征**：SolidWorks 把实体/曲面特征挂在「实体」「曲面实体」两个
+    文件夹的**子特征链**上，只走顶层 `GetNextFeature` 会完全看不到它们
+    （2026-12-10 实测：一个旋转曲面零件的顶层链表只有 19 个节点，里面没有
+    「曲面-旋转1」，于是 `find_feature` 返回 None、`_select_bodies` 一个体都选不上）。
+    """
+    items: list[tuple[str, str, Any]] = []
+    seen: set = set()
+    budget = [0]
+
+    def walk(first):
+        feat = first
+        while feat is not None and budget[0] < 4000:
+            budget[0] += 1
+            try:
+                name = str(_value(feat, "Name"))
+            except Exception:  # noqa: BLE001
+                name = "?"
+            try:
+                kind = str(_value(feat, "GetTypeName2"))
+            except Exception:  # noqa: BLE001
+                kind = "?"
+            try:
+                sub = _value(feat, "GetFirstSubFeature")
+            except Exception:  # noqa: BLE001
+                sub = None
+            if sub is not None:
+                walk(sub)  # 体特征在文件夹的子链里，先收
+            key = _feature_key(feat)
+            if key not in seen:
+                seen.add(key)
+                if kind not in TREE_SKIP_TYPES:
+                    items.append((name, kind, feat))
+            try:
+                feat = _value(feat, "GetNextFeature")
+            except Exception:  # noqa: BLE001
+                break
+
+    try:
+        walk(_value(doc, "FirstFeature"))
+    except Exception:  # noqa: BLE001
+        pass
     return items
 
 
@@ -1582,7 +1641,7 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
         names = sketches[-2:]
     _clear_selection(doc)
     for index, name in enumerate(names):
-        if not bool(doc.Extension.SelectByID2(name, "SKETCH", 0, 0, 0, index > 0, 0, None, 0)):
+        if not select_by_id2(doc, name, "SKETCH", append=index > 0):
             raise SwError("SELECT_FAILED：选不中放样轮廓 %s" % name)
     fm = doc.FeatureManager
     before = set(feature_names(doc))
@@ -1620,9 +1679,9 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
     if not profile or not path:
         raise SwError("BAD_REQUEST：扫掠需要 profile 与 path 两张草图（或先建好两张草图）")
     _clear_selection(doc)
-    if not bool(doc.Extension.SelectByID2(profile, "SKETCH", 0, 0, 0, False, 0, None, 0)):
+    if not select_by_id2(doc, profile, "SKETCH", append=False):
         raise SwError("SELECT_FAILED：选不中扫掠轮廓 %s" % profile)
-    if not bool(doc.Extension.SelectByID2(path, "SKETCH", 0, 0, 0, True, 0, None, 0)):
+    if not select_by_id2(doc, path, "SKETCH", append=True):
         raise SwError("SELECT_FAILED：选不中扫掠路径 %s" % path)
     before = set(feature_names(doc))
     _value(doc, "InsertProtrusionSwept4",

@@ -65,6 +65,44 @@
 - **v1 边界**：只认基准面，不认实体面/边/点；没有"按距离限制"(limit mate)、没有剖切配合、
   没有对称配合的选择语义；同组件自配会被挡（至少两个组件）。
 
+### 修复（2026-12-10 第四次增补：SelectByID2 的 Callout 形状 + 曲面选体）
+
+**Callout 形状之争，实测结论是"两类 API 相反"**
+- `Extension.SelectByID2` 的 `Callout` **只吃** `VARIANT(VT_DISPATCH, None)`。
+  `None` / `pythoncom.Empty` / `VT_EMPTY` / `VT_NULL` 全部 `-2147352571「类型不匹配」`，subcode 恒为 8。
+  新增 `sw_com.empty_dispatch()`（缓存这个 VARIANT）与 `sw_com.select_by_id2(doc, name, kind, append, mark)`：
+  成败**不抛异常**，返回布尔。
+- `Extension.SelectByRay` 的 `Callout` 正相反，**只吃 `VT_EMPTY`**（`VT_DISPATCH` 同样 subcode 11 类型不匹配）。
+  两类都是 11 参：`(px,py,pz, dx,dy,dz, radius, type, append, mark, callout)`。
+- 因此 `core` 的 `loft` / `sweep` 里三处 `..., None, 0)` 是**从写下那天就不可能成功**，不是"没排验证"：
+  已全部改走 `select_by_id2`。surface 包 `_select` 同改。
+
+**曲面选体：拿不到 body 句柄，只能按"曲面体特征"名选**
+- `tree_items` 改为递归 `GetFirstSubFeature`（新增 `_feature_key` 去重、4000 节点预算）。
+  效果：能多列出「注释 / 环境光源 / Configuration Table」等子节点，但**「曲面-旋转1」仍然不在树里**——
+  `FirstFeature` 顶层 19 项没有它，「曲面实体」「实体」两个文件夹的子链也为空，`FeatureByName` 也查不到。
+- 这台机器的晚绑定确实坏了：`GetBodies2(0/1, True/False)` 恒 `None`；`GetSelectedObject6` 返回的
+  CDispatch 上任何方法都不可调用（`<unknown>.Name`）；`gencache.EnsureDispatch` 报
+  "This COM object can not automate the makepy process"。
+- **唯一可用通道**：`SelectByID2(name, "SURFACEBODYFEATURE")` → **COM 返回 False，但 `GetSelectedObjectCount2` = 1、type = 25**。
+  所以选体的成败只能看选择集计数，"返回 False"不能当失败。`ops_surface._select_bodies` 已按此重写：
+  名字来源改为「显式 `bodies`」→「同文档上一次 `surf_*` 建的曲面名」（`_LAST_SURFACE` 缓存）。
+- `_report` 的 `bodies` 不再是 `len(_sheet_bodies(doc))`——那个函数把 `SurfaceBodyFolder`（名字里含
+  "Surface"）当成了一个曲面体，所以**每次都报 `bodies: 1`**。改为"按名字能不能选中"来判，并附 `featureCount`。
+- **加厚 / 缝合仍是断口**：`FeatureBossThicken` 参数个数 7 已用逐个数消融确认（1~6 报「非选择性的参数」，
+  8+ 报「无效的参数数目」），`InsertSewRefSurface` 是 5；两者都在"选中 1 个对象"后返回 `None`——
+  因为选择集里只有"曲面体特征"，不是曲面体/面。已排除的路径：`SURFACEBODY` / `SOLIDBODY` /
+  `BODYFEATURE` / `REFSURFACE`（count 全 0）、坐标选面 `SelectByID2("", "FACE", x,y,z,...)`、`GetFace` 系列（无句柄）。
+  两个 op 现在抛**明确错误码** `THICKEN_NO_BODY` / `SEW_NO_BODY`，不再报误导性的"曲面体一个都没选上"。
+
+### 实测（2026-12-10 第四次增补）
+- `tests\scripts\probe_surface.py`：front 面 25×20 矩形 + Y 向中心线 → `surf_revolve` 360°
+  → `feature: 曲面-旋转1`、`bodies: 1`（按名字选中）、`areaMm2: null`（曲面无质量属性，正常）。
+  `surf_thicken` → `THICKEN_NO_BODY`（已知限制，非回归）。总判定 PASS。
+- `tests\scripts\probe_dir.py` 结论：`pywin32` 动态分发的 `dir()` 返回 0 个方法，无法反射枚举 API，
+  参数个数只能靠"逐个数消融"试出来（本轮对 `FeatureBossThicken` / `InsertSewRefSurface` /
+  `SelectByRay` 都用了这个方法）。
+
 ### 修复
 - `open` 回包补 `op: "open"`，与其它 op 对齐（此前调用方读 `op` 拿到 null）。
 - `registry.defineTool` 给每个 camelCase 参数自动补一个 snake 别名（`readOnly` → `read_only`），并在
