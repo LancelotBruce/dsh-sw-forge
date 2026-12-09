@@ -1,10 +1,13 @@
 /**
- * 建模：草图 + 拉伸 + 切除，一次调用跑多步。
+ * 建模：草图 + 拉伸 / 切除 / 旋转 / 放样 / 扫掠，一次调用跑多步。
  *
- * 只做这四件事，是刻意的减法。社区里三个主力插件都能做拉伸切除，
- * 但没有一个会把「体积对不对」当结果的一部分返回——所以「体积一样形状不同」
- * 这种假成功才会反复出现。这里每步建完都把体积、包围盒、新特征名一起带回，
- * 模型自己就能对上账。
+ * 拉伸切除是地基，社区里三个主力插件都能做；但没有一个会把「体积对不对」
+ * 当结果的一部分返回——所以「体积一样形状不同」这种假成功才会反复出现。
+ * 这里每步建完都把体积、包围盒、新特征名一起带回，模型自己就能对上账。
+ *
+ * 旋转/放样/扫掠是 2026-12-10 补的：之前只有曲面包有这三种（只出曲面），
+ * 实体版按 pan-318 的 FeatureRevolve2 / InsertProtrusionBlend2 /
+ * InsertProtrusionSwept4 参数形状实现，旋转已用圆柱体积验收（误差 0.0000%）。
  *
  * 坐标约定：模型空间，mm，Y 向上。front 面是 z=0，top 面是 y=0，right 面是 x=0。
  * 也就是说「在 top 面上画的一切，长出来的高度是 Y 方向」。
@@ -55,8 +58,11 @@ const STEP = {
   properties: {
     op: {
       type: 'string',
-      enum: ['sketch', 'extrude', 'cut'],
-      description: 'sketch 画草图并退出；extrude 拉伸成实体；cut 切除已有实体。',
+      enum: ['sketch', 'extrude', 'cut', 'revolve', 'loft', 'sweep'],
+      description:
+        'sketch 画草图并退出；extrude 拉伸成实体；cut 切除已有实体；' +
+        'revolve 绕中心线转成实体（草图里必须有 centerline，闭合轮廓在轴的一侧）；' +
+        'loft 多轮廓放样（轮廓要在不同平面上）；sweep 轮廓沿路径扫掠（路径要连续且从轮廓平面出发）。',
     },
     on: {
       type: 'string',
@@ -71,7 +77,7 @@ const STEP = {
     sketch: {
       type: 'string',
       description:
-        'extrude / cut 专用：用哪个草图，省略时用刚画的那张（推荐省略）。' +
+        'extrude / cut / revolve 专用：用哪个草图，省略时用刚画的那张（推荐省略）。' +
         '非要写名字的话注意中文模板下草图叫「草图1」不是「Sketch1」——名字猜错会报 NO_ACTIVE_DOC。',
     },
     depth: { type: 'number', description: 'extrude / cut 的深度，mm。默认 10。' },
@@ -83,6 +89,15 @@ const STEP = {
     reverse: { type: 'boolean', description: '反向拉伸/切除。' },
     merge: { type: 'boolean', description: '是否与已有实体合并，默认 true。切除时忽略。' },
     draft: { type: 'number', description: '拔模角，度。默认 0。' },
+    angle: { type: 'number', description: 'revolve 专用：旋转角度，度，(0, 360]，默认 360。' },
+    flip: { type: 'boolean', description: 'revolve 专用：反向起转。工具会自动正反各试一次。' },
+    profiles: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'loft 专用：参与放样的草图名，至少两个；省略时取最后两张草图。',
+    },
+    profile: { type: 'string', description: 'sweep 专用：轮廓草图名；省略时取最后一张草图。' },
+    path: { type: 'string', description: 'sweep 专用：路径草图名；省略时取倒数第二张草图。' },
   },
   required: ['op'],
   additionalProperties: false,
@@ -91,7 +106,7 @@ const STEP = {
 export function makeBuildTool({ call }) {
   return defineTool({
     name: 'sw_forge_build',
-    description: '按图元列表画草图，再拉伸或切除成实体。',
+    description: '按图元列表画草图，再拉伸、切除、旋转、放样或扫掠成实体。',
     parameters: {
       type: 'object',
       properties: {

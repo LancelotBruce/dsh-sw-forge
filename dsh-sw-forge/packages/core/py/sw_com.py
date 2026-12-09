@@ -1475,6 +1475,184 @@ def extrude(
     }
 
 
+def _pick_profile(doc, sketch_name: str, what: str):
+    """按名字找草图特征；名字空时取树里最后一张草图。找不到就报清楚。"""
+    profile = find_feature(doc, sketch_name) if sketch_name else None
+    if profile is None and not sketch_name:
+        sketches = [feat for _n, kind, feat in tree_items(doc) if kind == "ProfileFeature"]
+        if sketches:
+            profile = sketches[-1]
+    if profile is None:
+        raise SwError(f"NO_ACTIVE_DOC：找不到{what}用的草图 {sketch_name!r}")
+    return profile
+
+
+def revolve(
+    doc,
+    sketch_name: str = "",
+    angle_deg: float = 360.0,
+    flip: bool = False,
+    cut: bool = False,
+    merge: bool = True,
+) -> dict[str, Any]:
+    """草图绕中心线旋转成实体（不是曲面）。
+
+    参数形状照 `pan-318-dsh-solidworks/driver/Program.cs:1948` 的 FeatureRevolve2，
+    20 个位置参数依次是：
+      SingleDir, IsSolid, IsThin, IsCut, ReverseDir, BothDirectionUpToSameEntity,
+      Dir1Type, Dir2Type, Dir1Angle(弧度), Dir2Angle,
+      OffsetReverse1, OffsetReverse2, OffsetDistance1, OffsetDistance2,
+      ThinType, ThinThickness1, ThinThickness2,
+      Merge, UseFeatScope, UseAutoSelect
+    草图里必须有中心线，且闭合轮廓在中心线一侧；否则返回空。
+    """
+    _require_part(doc, "旋转")
+    angle = float(angle_deg)
+    if not (0.0 < angle <= 360.0):
+        raise SwError("BAD_REQUEST：旋转角度必须在 (0, 360] 度之间")
+    profile = _pick_profile(doc, sketch_name, "旋转")
+    try:
+        profile_name = str(_value(profile, "Name"))
+    except Exception:  # noqa: BLE001
+        profile_name = sketch_name
+    fm = doc.FeatureManager
+    before = set(feature_names(doc))
+    attempts: list[str] = []
+    feature = None
+    # 方向试错：绕中心线反向起转在真机上是常见失败源（轮廓在轴的哪一侧决定方向），
+    # 正反各试一次比让调用方猜 flip 更省事；谁成功就在返回里记谁。
+    for rev in ([bool(flip), not bool(flip)] if angle < 360.0 else [bool(flip)]):
+        _clear_selection(doc)
+        if not _select(profile):
+            raise SwError("COM_ERROR：选不中草图 %s" % profile_name)
+        args = (
+            True,            # SingleDir
+            True,            # IsSolid（要实体，不是曲面）
+            False,           # IsThin
+            bool(cut),       # IsCut
+            rev,             # ReverseDir
+            False,           # BothDirectionUpToSameEntity
+            0,               # Dir1Type: blind
+            0,               # Dir2Type
+            math.radians(angle),
+            0.0,
+            False, False,
+            0.0, 0.0,
+            0, 0.0, 0.0,     # ThinType + 两个薄壁厚度
+            bool(merge), True, True,
+        )
+        attempts.append("FeatureRevolve2(angle=%g°, reverse=%s)" % (angle, rev))
+        feature = _value(fm, "FeatureRevolve2", *args)
+        if feature is not None:
+            break
+    if feature is None:
+        raise SwError(
+            "REVOLVE_FAILED：SolidWorks 没能旋转草图 %s（试过 %d 次方向）。"
+            "草图里要有中心线，闭合轮廓要在中心线的一侧，不能跨轴。"
+            % (profile_name, len(attempts))
+        )
+    try:
+        fname = str(_value(feature, "Name"))
+    except Exception:  # noqa: BLE001
+        fname = ""
+    return {
+        "ok": True,
+        "name": fname,
+        "type": "revolve",
+        "sketch": profile_name,
+        "angle_deg": angle,
+        "attempts": attempts,
+        "newFeatures": [n for n in feature_names(doc) if n not in before],
+        "message": "旋转 %s°：%s" % (angle, fname or "(未命名特征)"),
+    }
+
+
+def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
+    """两张以上草图放样成实体。参数形状照 `Program.cs:1984` 的 InsertProtrusionBlend2。
+
+    不给 profiles 时取树里最后两张草图。轮廓必须闭合、且在不同平面上；
+    同平面两张草图会失败（这是 SolidWorks 的限制，不是我们的）。
+    """
+    _require_part(doc, "放样")
+    names = [str(n) for n in (profiles or []) if str(n).strip()]
+    if len(names) < 2:
+        sketches = [str(_value(feat, "Name")) for _n, kind, feat in tree_items(doc) if kind == "ProfileFeature"]
+        if len(sketches) < 2:
+            raise SwError("BAD_REQUEST：放样至少要两张草图（或显式传 profiles）")
+        names = sketches[-2:]
+    _clear_selection(doc)
+    for index, name in enumerate(names):
+        if not bool(doc.Extension.SelectByID2(name, "SKETCH", 0, 0, 0, index > 0, 0, None, 0)):
+            raise SwError("SELECT_FAILED：选不中放样轮廓 %s" % name)
+    fm = doc.FeatureManager
+    before = set(feature_names(doc))
+    feature = _value(
+        fm, "InsertProtrusionBlend2",
+        False, False, False, 1, 0, 0, 0, 0,
+        False, False, False, 0, 0, 0,
+        True, True, True, 0,
+    )
+    if feature is None:
+        raise SwError(
+            "LOFT_FAILED：SolidWorks 没能放样 %s。轮廓要闭合、在不同平面上，顺序要对。"
+            % " → ".join(names)
+        )
+    return {
+        "ok": True,
+        "name": str(_value(feature, "Name")),
+        "type": "loft",
+        "profiles": names,
+        "newFeatures": [n for n in feature_names(doc) if n not in before],
+        "message": "放样 %d 个轮廓" % len(names),
+    }
+
+
+def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
+    """轮廓沿路径扫掠成实体。参数形状照 `Program.cs:2009` 的 InsertProtrusionSwept4。
+
+    路径必须从轮廓平面出发且是一条连续曲线；返回后用 GetTypeName2 核对，
+    因为 SolidWorks 失败时不一定返回 None，可能建出别的东西。
+    """
+    _require_part(doc, "扫掠")
+    names = [str(_value(feat, "Name")) for _n, kind, feat in tree_items(doc) if kind == "ProfileFeature"]
+    profile = str(profile or "").strip() or (names[-1] if names else "")
+    path = str(path or "").strip() or (names[-2] if len(names) >= 2 else "")
+    if not profile or not path:
+        raise SwError("BAD_REQUEST：扫掠需要 profile 与 path 两张草图（或先建好两张草图）")
+    _clear_selection(doc)
+    if not bool(doc.Extension.SelectByID2(profile, "SKETCH", 0, 0, 0, False, 0, None, 0)):
+        raise SwError("SELECT_FAILED：选不中扫掠轮廓 %s" % profile)
+    if not bool(doc.Extension.SelectByID2(path, "SKETCH", 0, 0, 0, True, 0, None, 0)):
+        raise SwError("SELECT_FAILED：选不中扫掠路径 %s" % path)
+    before = set(feature_names(doc))
+    _value(doc, "InsertProtrusionSwept4",
+           True, False, 0, False, False, 0, 0, False, 0, 0, 0)
+    feature = None
+    try:
+        feature = _value(doc.Extension, "GetLastFeatureAdded")
+    except Exception:  # noqa: BLE001
+        feature = None
+    kind = ""
+    try:
+        kind = str(_value(feature, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        kind = ""
+    if kind != "Sweep":
+        raise SwError(
+            "SWEEP_FAILED：扫掠没成立（最后特征类型=%r）。路径要从轮廓平面出发、且是一条连续曲线。"
+            % (kind or "未知")
+        )
+    return {
+        "ok": True,
+        "name": str(_value(feature, "Name")),
+        "type": "sweep",
+        "profile": profile,
+        "path": path,
+        "newFeatures": [n for n in feature_names(doc) if n not in before],
+        "message": "扫掠 %s 沿 %s" % (profile, path),
+    }
+
+
 def rollback(doc, names: list[str]) -> list[str]:
     """按名字倒序删掉本次建的特征（一步失败整步撤销的后半截）。"""
     removed: list[str] = []
@@ -1533,10 +1711,30 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     merge=bool(step.get("merge", True)),
                     draft_deg=float(step.get("draft", 0.0) or 0.0),
                 ))
+            elif op == "revolve":
+                created.append(revolve(
+                    doc,
+                    sketch_name=str(step.get("sketch", "") or ""),
+                    angle_deg=float(step.get("angle", 360.0)),
+                    flip=bool(step.get("flip", False)),
+                    cut=bool(step.get("cut", False)),
+                    merge=bool(step.get("merge", True)),
+                ))
+            elif op == "loft":
+                explicit = step.get("profiles") or []
+                if not explicit and step.get("sketch"):
+                    explicit = [str(step.get("sketch"))]
+                created.append(loft(doc, profiles=list(explicit) or None))
+            elif op == "sweep":
+                created.append(sweep(
+                    doc,
+                    profile=str(step.get("profile") or step.get("sketch") or ""),
+                    path=str(step.get("path") or ""),
+                ))
             else:
                 raise SwError(
                     f"BAD_REQUEST：第 {index} 步的 op={op!r} 还不支持"
-                    "（本版只有 sketch / extrude / cut）"
+                    "（本版支持 sketch / extrude / cut / revolve / loft / sweep）"
                 )
             created[-1]["step"] = index
     except SwError as exc:

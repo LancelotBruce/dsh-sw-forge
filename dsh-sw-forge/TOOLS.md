@@ -23,7 +23,7 @@
 | `sw_forge_status` | 查桥、查 SW、查当前文档；带已开文档清单与 SW 占用内存 |
 | `sw_forge_new` | 新建零件/装配/工程图（带文档预算守卫） |
 | `sw_forge_open` | 打开已有文件，默认只读；打开后显式激活文档（`activated` 字段） |
-| `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用多步；失败自动回滚 |
+| `sw_forge_build` | 多步建模：`sketch` / `extrude` / `cut` / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% |
 | `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树 |
 | `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制） |
 | `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |

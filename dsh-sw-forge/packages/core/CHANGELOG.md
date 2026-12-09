@@ -23,6 +23,20 @@
   已覆盖 `readOnly` / `outDir` / `saveAs` / `keepBmp` / `maxNewDocs` / `modelType` / `revType` /
   `circularProfile` / `formSolid`。
 
+### 新增（2026-12-10 第二次增补：实体旋转 / 放样 / 扫掠）
+- `sw_forge_build` 的 `steps` 从 3 种 op 扩到 6 种：新增 `revolve` / `loft` / `sweep`。
+  此前这三种只有 `surface` 包提供、且**只出曲面**；实体版按 pan-318 的参数形状实现：
+  - `revolve` → `FeatureRevolve2`（20 参）：`SingleDir, IsSolid, IsThin, IsCut, ReverseDir, BothDirSameEntity,
+    Dir1Type, Dir2Type, Dir1Angle(弧度), Dir2Angle, OffsetReverse1/2, OffsetDistance1/2, ThinType,
+    ThinThickness1/2, Merge, UseFeatScope, UseAutoSelect`。角度小于 360 时正反各试一次，谁成立记谁。
+  - `loft` → `InsertProtrusionBlend2`（18 参）；`sweep` → `InsertProtrusionSwept4`（11 参），
+    扫完用 `GetTypeName2()=="Sweep"` 核对——SW 失败时不一定返回 None，可能建出别的东西。
+  - STEP schema 新增 `angle` / `flip` / `profiles` / `profile` / `path`，op enum 同步扩到 6 个。
+- 实机验收（2026-12-10）：front 面 25×20 矩形 + Y 向中心线，`revolve` 360° → 特征 `旋转1`，
+  **V=39269.908 mm³，解析值 π·25²·20=39269.908，误差 0.0000%**；收尾关闭自建未命名文档，活动文档回到用户原件。
+- **未自证**：`loft` 需要异面轮廓，本版没有"建偏移基准面"的工具，两条平行草图凑不出来，只落了代码与错误提示；
+  `sweep` 的路径必须从轮廓平面出发，最小验证还没排上。这两者在真机上**尚未跑通，别当已验收**。
+
 ### 修复
 - `open` 回包补 `op: "open"`，与其它 op 对齐（此前调用方读 `op` 拿到 null）。
 - `registry.defineTool` 给每个 camelCase 参数自动补一个 snake 别名（`readOnly` → `read_only`），并在
