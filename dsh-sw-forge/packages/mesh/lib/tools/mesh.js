@@ -25,10 +25,7 @@ export function makeMeshTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_mesh_import',
-    description:
-      '把 STL 文件导入成 SolidWorks 零件。modelType 决定导入身份：solid=可当实体的网格体（推荐），' +
-      'surface=曲面体，graphics=纯显示用图形体（不可计算，一般不选）。' +
-      '注意：本机 SW2024 导入后枚举不到网格体（MacroFeature），meshBodies=0 是事实不是错误。',
+    description: '把 STL 导入成零件体。',
     parameters: {
       type: 'object',
       properties: {
@@ -68,10 +65,7 @@ export function makeMeshTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_mesh_info',
-    description:
-      '解 STL 文件（纯 Python，不靠 SW 导入行为）：格式（二进制/ASCII）、三角面数、顶点数、包围盒，' +
-      '顺带报活动文档的实体包围盒。逆向时先用它量出 STL 的尺寸，再拿实体模型去对——' +
-      '这是唯一能用来验收的基准。依赖的是文件格式，任何 SW 版本都成立。',
+    description: '读 STL 的格式、面数、顶点数和包围盒。',
     parameters: {
       type: 'object',
       properties: {
@@ -102,10 +96,7 @@ export function makeMeshTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_mesh_compare',
-    description:
-      '逆向验收：STL 文件（纯 Python 解）的包围盒 vs 活动文档实体包围盒，给出三个方向的偏差。' +
-      '适合"导入了 STL、又照着建了一个实体"的场景。差得多就是建歪了，别急着往下做。' +
-      '网格盒不靠 SW 导入行为，任何 SW 版本都成立。',
+    description: '比对 STL 与实体的包围盒偏差。',
     parameters: {
       type: 'object',
       properties: {

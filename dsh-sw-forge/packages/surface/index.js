@@ -25,11 +25,8 @@ export const Config = z.object({
 })
 
 const GUIDE = [
-  'SOLIDWORKS 曲面（sw_surf_* 工具）：旋转面、扫描面、放样面、填充面、缝合、加厚。',
-  '这些工具都要先有草图，且只认草图名，不认坐标。草图用 sw_forge_build 的 sketch 步画，或者用 sw_forge_open 打开已有件。',
-  '顺序一般是这样：画轮廓草图 → sw_surf_revolve / sweep / loft / fill 出曲面 → sw_surf_stitch 缝成一体 → sw_surf_thicken 加厚成实体 → sw_forge_inspect 核对。',
-  '加厚之后体积约等于 面积×厚度，差太多就是法向选错了或曲面没缝好。',
-  '选不中草图时先确认名字——sw_forge_inspect 的特征树里能查到确切名字，不要凭记忆写。',
+  'SOLIDWORKS 曲面（sw_surf_*）。',
+  '工具功能：sw_surf_revolve 旋转曲面；sw_surf_sweep 扫描曲面；sw_surf_loft 放样曲面；sw_surf_fill 填充曲面；sw_surf_stitch 缝合曲面；sw_surf_thicken 曲面加厚成实体。',
 ].join('\n')
 
 /**

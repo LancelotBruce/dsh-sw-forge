@@ -287,7 +287,7 @@ def _doc_census(sw):
 
 def _repeat_new_limit(args):
     """连续新建上限：args.maxNewDocs 覆盖默认 2，非法或 ≤0 退回默认。"""
-    raw = args.get("maxNewDocs")
+    raw = sw_com.arg(args, "maxNewDocs")
     try:
         value = int(raw)
     except (TypeError, ValueError):

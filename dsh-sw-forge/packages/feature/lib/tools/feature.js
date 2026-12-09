@@ -27,11 +27,7 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- pick
   tools.push(defineTool({
     name: 'sw_feat_pick',
-    description:
-      '选择层：选中一张面或一条边，作为后续圆角/倒角/抽壳/阵列/孔的对象。' +
-      '选面：给 point_mm（模型空间 [x,y,z] mm，距面最近的点胜出）或 normal（法向量，点积 > 0.98 过滤）。' +
-      '选边：给 origin_mm + direction_mm 射线，半径 radius_mm（默认 0.5 mm），TypeWanted=EDGE。' +
-      '返回被选中的对象及其几何信息；选中状态在 SW 里保持，供 sw_feat_fillet / chamfer / shell / pattern / hole 复用。',
+    description: '按点、法向或射线选中一张面或一条边。',
     parameters: {
       type: 'object',
       properties: {
@@ -80,6 +76,11 @@ export function makeFeatureTools({ call }) {
           lines.push(`面积: ${Math.round(d.face.area_mm2)} mm²`)
         }
         if (d.selected !== undefined) lines.push(`选中边: ${d.selected} 条`)
+        for (const e of (d.edges ?? []).slice(0, 8)) {
+          lines.push(e.mid_mm
+            ? `  边中点 ${fmtPt(e.mid_mm)}，长 ${e.len_mm} mm`
+            : '  边（闭合曲线，无端点中点）')
+        }
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
@@ -90,9 +91,7 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- fillet
   tools.push(defineTool({
     name: 'sw_feat_fillet',
-    description:
-      '圆角：作用于当前已选中的边（先用 sw_feat_pick 选边）。给半径 radius_mm（毫米）。' +
-      '本机 SW2024 实测：FeatureFillet3 的 Options 必须传 2，传 0/1 返回空——这里已写死 2。',
+    description: '给选中的边加圆角。',
     parameters: {
       type: 'object',
       properties: {
@@ -117,9 +116,7 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- chamfer
   tools.push(defineTool({
     name: 'sw_feat_chamfer',
-    description:
-      '倒角：作用于当前已选中的边（先用 sw_feat_pick 选边）。给宽度 width_mm（毫米）和角度 angle_deg（度，默认 45）。' +
-      '本机 SW2024 实测：InsertFeatureChamfer 的 ChamferType 必须传 1，传 0 长特征但不切材料——这里已写死 1。',
+    description: '给选中的边加倒角。',
     parameters: {
       type: 'object',
       properties: {
@@ -145,10 +142,7 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- shell
   tools.push(defineTool({
     name: 'sw_feat_shell',
-    description:
-      '抽壳：作用于当前已选中的面（先用 sw_feat_pick 选面，多面可累加选中）。' +
-      '给 wall_thickness_mm（毫米）和 outward（布尔，默认 False，向里挖壳）。' +
-      '用 IModelDoc2.InsertFeatureShell(Thickness, Outward)，不是 FeatureManager 方法。',
+    description: '按选中的面抽壳。',
     parameters: {
       type: 'object',
       properties: {
@@ -174,11 +168,7 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- pattern
   tools.push(defineTool({
     name: 'sw_feat_pattern',
-    description:
-      '阵列：线性或圆周。线性方向自动取实体 +x 向直边，圆周轴自动取圆柱面建的基准轴；' +
-      '可选 feature 指定种子特征（否则用当前选中项）。' +
-      'direction_name / axis 参数当前被忽略，保留仅为兼容；angle_deg/spacing_mm 为角度或间距。' +
-      '本机 SW2024 实测：母特征 mark=4 + 方向/轴 mark=1 且 append=True，缺一不可。',
+    description: '把特征做线性或圆周阵列。',
     parameters: {
       type: 'object',
       properties: {
@@ -235,10 +225,7 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- hole
   tools.push(defineTool({
     name: 'sw_feat_hole',
-    description:
-      '孔：在 front 平面（z=0）上按给定点打圆孔（草图圆 + 切除几何等价，非标准件特征）。' +
-      '给 points（模型空间 [x,y,z] mm 数组）、diameter_mm（直径、毫米）、end（through_all | blind，默认 through_all），' +
-      'blind 时还要给 depth_mm（毫米）。0.4.0 先只在 front 平面，实体面草图留到 0.4.1。',
+    description: '在给定点打圆孔。',
     parameters: {
       type: 'object',
       properties: {
@@ -279,10 +266,7 @@ export function makeFeatureTools({ call }) {
   // ------------------------------------------------------------- edit
   tools.push(defineTool({
     name: 'sw_feat_edit',
-    description:
-      '编辑已有特征参数。给 feature（特征名）和要改的键值对：radius（圆角半径，毫米）或 width（倒角宽度，毫米）。' +
-      '⚠️ 已知限制：本机 SW2024 后期绑定 COM 下写入不持久——圆角 DefaultRadius 读得到但写回不变（ModifyDefinition 即便返回 true 模型也不变），倒角定义对象仅 Type 可读。' +
-      '不要把本工具当作可用的编辑手段；改尺寸请用 sw_param_set，或删除旧特征后重建。',
+    description: '改已有特征的圆角半径或倒角宽度。',
     parameters: {
       type: 'object',
       properties: {

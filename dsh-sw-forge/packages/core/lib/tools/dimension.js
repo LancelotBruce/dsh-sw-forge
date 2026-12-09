@@ -32,13 +32,7 @@ const mm = (v) => (Number.isFinite(Number(v)) ? Number(v).toFixed(3) : String(v)
 export function makeDimensionTool({ call }) {
   return defineTool({
     name: 'sw_forge_dimension',
-    description:
-      '草图尺寸：按基准线法自动生成 1 个基准尺寸（AutoDimension2），并回读模型尺寸、' +
-      '算两条线段的段长与净间隙，可选 expect_mm 比对（±0.05 mm）。' +
-      'seg_a / seg_b 各给两个端点 [x,y,z] mm（模型空间），seg_a 给竖线、seg_b 给横线，' +
-      '方向反了会自动交换。annotate=false 则只读核对不标注。' +
-      '注意：一次只稳定产出 1 个基准尺寸，第二个方向需界面手工补；' +
-      '不要改用 AddDimension2/AddAlongX（会锁死 SW 主线程）。',
+    description: '在草图上标注基准尺寸并读回尺寸值。',
     parameters: {
       type: 'object',
       properties: {
@@ -46,6 +40,7 @@ export function makeDimensionTool({ call }) {
         seg_b: SEG,
         expect_mm: { type: 'number', description: '期望尺寸值（mm），与段长或净间隙之一相符即通过' },
         annotate: { type: 'boolean', description: '是否执行自动标注，默认 true；false 则只读核对' },
+        sketch: { type: 'string', description: '要标注的草图名（可写部分名字），留空用零件里的第一张草图' },
         doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
       },
       required: ['seg_a', 'seg_b'],

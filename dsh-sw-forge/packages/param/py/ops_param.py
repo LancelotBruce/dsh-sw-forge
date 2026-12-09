@@ -283,6 +283,7 @@ def param_set(args):
 
     results = []
     changed = 0
+    box_before = sw_com.part_box_mm(doc)
     for item in values:
         name = str(item.get("name") or "").strip()
         try:
@@ -346,12 +347,16 @@ def param_set(args):
     except Exception:  # noqa: BLE001
         pass
 
+    box_after = sw_com.part_box_mm(doc)
+
     return {
         "ok": True,
         "changed": changed,
         "scope": str(args.get("scope") or "current"),
         "results": results,
         "rebuildErrors": _rebuild_errors(doc),
+        "boxBeforeMm": (box_before or {}).get("size_mm"),
+        "boxAfterMm": (box_after or {}).get("size_mm"),
     }
 
 

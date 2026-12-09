@@ -135,7 +135,7 @@ def open(args):
         raise sw_com.SwError("BAD_REQUEST：只支持 .sldprt / .sldasm / .slddrw，收到 %s" % ext)
 
     sw = _sw(args)
-    readonly = bool(args.get("readOnly", True))
+    readonly = bool(sw_com.arg(args, "readOnly", True))
     lightweight = bool(args.get("lightweight", False))
     # swOpenDocOptions_Silent=1, _ReadOnly=2, _LoadLightweight=32
     options = 1 | (2 if readonly else 0)
@@ -161,6 +161,7 @@ def open(args):
 
     return {
         "ok": True,
+        "op": "open",
         "path": path,
         "title": sw_com.doc_title(doc),
         "type": sw_com.DOC_TYPE_NAMES.get(doc_type, "未知"),
@@ -172,7 +173,7 @@ def open(args):
 
 def _out_dir(args):
     """自动落盘的目录：参数 > 环境变量 > 工作区 out/。"""
-    raw = str(args.get("outDir") or "").strip()
+    raw = str(sw_com.arg(args, "outDir") or "").strip()
     if not raw:
         raw = os.environ.get("SW_FORGE_OUT_DIR", "").strip()
     if not raw:
@@ -218,7 +219,7 @@ def _save_before_close(sw, doc, args):
         return out
 
     # 未命名：必须给个路径
-    target = str(args.get("saveAs") or "").strip()
+    target = str(sw_com.arg(args, "saveAs") or "").strip()
     if not target:
         try:
             title = sw_com.doc_title(doc) or "未命名"
@@ -548,7 +549,7 @@ def view(args):
         title=title,
         facts=facts,
         quality=args.get("quality") or 88,
-        keep_bmp=bool(args.get("keepBmp", False)),
+        keep_bmp=bool(sw_com.arg(args, "keepBmp", False)),
         annotate=bool(args.get("annotate", True)),
     )
 
@@ -574,6 +575,7 @@ def dimension(args):
         doc, seg_a, seg_b,
         expect_mm=float(expect) if expect is not None else None,
         annotate=bool(args.get("annotate", True)),
+        sketch=str(args.get("sketch") or "").strip() or None,
     )
 
 

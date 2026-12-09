@@ -47,6 +47,23 @@ class SwError(RuntimeError):
     """可预期的 SW 侧错误（未运行、无文档、API 不适用）。"""
 
 
+def arg(args, key: str, default=None):
+    """读参数，兼容 camelCase 与 snake_case 两种写法（readOnly / read_only）。
+
+    本插件的几何参数是 snake_case（point_mm、radius_mm），文档级参数却是
+    camelCase（readOnly、outDir），调用方混写时会被 schema 或本层静默丢掉、
+    回落到默认值——2026-12-10 复测就撞上 read_only 被吃掉、强制只读。
+    """
+    if not isinstance(args, dict):
+        return default
+    if args.get(key) is not None:
+        return args[key]
+    snake = "".join(("_" + ch.lower()) if ch.isupper() else ch for ch in key)
+    if snake != key and args.get(snake) is not None:
+        return args[snake]
+    return default
+
+
 @dataclass
 class SwStatus:
     running: bool
@@ -1620,7 +1637,8 @@ def _watchdog_dialogs():
         pass
 
 
-def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True) -> dict[str, Any]:
+def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True,
+              sketch: str | None = None) -> dict[str, Any]:
     """尺寸：AutoDimension2 基准线法自动标注 + 回读已有尺寸 + 净间距核对。
 
     2026-12-09 修订（第二次结论，取代"API 不可用"那条）：社区 skill
@@ -1652,10 +1670,17 @@ def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True) -> dict[str, Any
             raise SwError(f"BAD_REQUEST：{label} 要 [[x,y,z],[x,y,z]] 端点数组")
 
     sketch_name = ""
-    for _name, kind, _feat in tree_items(doc):
-        if kind == "ProfileFeature":
-            sketch_name = _name
-            break
+    profiles = [name for name, kind, _feat in tree_items(doc) if kind == "ProfileFeature"]
+    if sketch:
+        # 2026-12-10：一个零件常常有多张草图（底壳就是 草图1 主体 + 草图2 法兰），
+        # 以前一律取第一张，第二张永远标不上。按名字（允许子串）挑。
+        hit = [n for n in profiles if sketch == n] or [n for n in profiles if sketch in n]
+        if not hit:
+            raise SwError("NOT_FOUND：找不到草图「%s」，这个零件有 %s"
+                          % (sketch, "、".join(profiles) or "（没有草图）"))
+        sketch_name = hit[0]
+    elif profiles:
+        sketch_name = profiles[0]
     if not sketch_name:
         raise SwError("NO_ACTIVE_DOC：这个零件里没有草图（尺寸只能作用在草图上）")
 
@@ -1664,7 +1689,7 @@ def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True) -> dict[str, Any
     mark = {"attempted": False, "ok": False, "return_code": None, "code": None,
             "baseline": None}
     if annotate:
-        mark = _autodimension_baseline(doc, seg_a, seg_b)
+        mark = _autodimension_baseline(doc, seg_a, seg_b, sketch=sketch_name)
 
     _activate_doc(doc, entry_title)  # 进草图/出草图会把活动文档切走，读之前拉回来
     dims = _own_dims(doc, _display_dims(doc), entry_stem)
@@ -1883,7 +1908,7 @@ def _match_segment(segs, want_endpoints, tol=1e-2):
     return None
 
 
-def _autodimension_baseline(doc, seg_a, seg_b) -> dict[str, Any]:
+def _autodimension_baseline(doc, seg_a, seg_b, sketch: str | None = None) -> dict[str, Any]:
     """社区方案落地：选基准线（竖 mark=2 / 横 mark=4）→ ISketch.AutoDimension2。
 
     出处：refs/community-plugins/solidworks-automation-skill/scripts/sw_part.py
@@ -1903,6 +1928,8 @@ def _autodimension_baseline(doc, seg_a, seg_b) -> dict[str, Any]:
         feat = None
         for _n, kind, f in tree_items(doc):
             if kind == "ProfileFeature":
+                if sketch and not (sketch == _n or sketch in _n):
+                    continue
                 feat = f
                 break
         if feat is None:

@@ -11,6 +11,24 @@
 
 ---
 
+## [未发布] - 2026-12-10（重启后验收 + 参数写法兼容）
+
+### 新增
+- `sw_com.arg(args, key, default)`：参数读取兼容 camelCase 与 snake_case。几何参数一直是 snake_case
+  （`point_mm`），文档级参数却是 camelCase（`readOnly` / `outDir` / `saveAs` / `keepBmp`），调用方混写时
+  被 schema 或本层静默丢弃、回落到默认值——复测里 `read_only=false` 就是这样变成"强制只读"的。
+  已覆盖 `readOnly` / `outDir` / `saveAs` / `keepBmp` / `maxNewDocs` / `modelType` / `revType` /
+  `circularProfile` / `formSolid`。
+
+### 修复
+- `open` 回包补 `op: "open"`，与其它 op 对齐（此前调用方读 `op` 拿到 null）。
+- `registry.defineTool` 给每个 camelCase 参数自动补一个 snake 别名（`readOnly` → `read_only`），并在
+  `execute` 前折算回原名；五个包各自一份 registry 都补了。
+
+### 实测
+- 装机副本直连：`open(read_only=False)` → `readOnly=False`、`is_read_only=False`；`dimension` rv=0；
+  `param_set` 120→140 读回 140。
+
 ## [0.1.4] - 2026-12-09
 
 补齐装配四件：`assembly` / `interference` / `bom` / `study`（对照 dsh-solidworks 0.2.1 的缺口清单）。

@@ -11,6 +11,42 @@
 
 const registry = new Map()
 
+const SNAKE = (key) => key.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
+
+/**
+ * 兼容写法：schema 里是 camelCase（readOnly / outDir / saveAs），
+ * 调用方常按本插件的几何参数习惯写成 snake_case（read_only），
+ * 而 additionalProperties:false 会把未知键直接丢掉——参数静默失效、回落到默认值。
+ * 这里给每个 camelCase 键补一个 snake 别名，并在 execute 前折算回原名。
+ */
+function withAliases(tool) {
+  const props = tool.parameters?.properties
+  if (!props) return tool
+  const aliases = []
+  for (const key of Object.keys(props)) {
+    if (!/[A-Z]/.test(key)) continue
+    const alias = SNAKE(key)
+    if (props[alias] !== undefined) continue
+    props[alias] = {
+      ...props[key],
+      description: `${props[key].description ?? ''}（同 ${key}，兼容写法）`,
+    }
+    aliases.push([alias, key])
+  }
+  if (aliases.length === 0) return tool
+  const inner = tool.execute
+  tool.execute = (args, exec) => {
+    if (!args || typeof args !== 'object') return inner(args, exec)
+    const next = { ...args }
+    for (const [alias, key] of aliases) {
+      if (next[alias] !== undefined && next[key] === undefined) next[key] = next[alias]
+      delete next[alias]
+    }
+    return inner(next, exec)
+  }
+  return tool
+}
+
 /**
  * @param {object} tool - dsh 工具定义：name / description / parameters / output / execute
  * @returns {object} 同一个对象，方便链式写
@@ -25,7 +61,7 @@ export function defineTool(tool) {
   if (registry.has(tool.name)) {
     throw new Error(`defineTool: 工具名重复 ${tool.name}`)
   }
-  registry.set(tool.name, tool)
+  registry.set(tool.name, withAliases(tool))
   return tool
 }
 

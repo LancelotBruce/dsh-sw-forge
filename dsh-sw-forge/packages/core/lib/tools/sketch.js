@@ -15,13 +15,7 @@ import { textOnly, failure } from './common.js'
 export function makeSketchTool({ call }) {
   return defineTool({
     name: 'sw_forge_sketch_face',
-    description:
-      '在实体面上画草图并退出（画完直接可拉伸/切除）。' +
-      '定位面：给 face_point_mm（模型空间 [x,y,z] mm，距面最近的点胜出）' +
-      '或 face_normal（法向量，点积 > 0.98 过滤），二选一。' +
-      'entities 与 sw_forge_build 的 sketch 步骤同款：' +
-      'line/centerline/rectangle/circle/arc/polyline/point，点一律是模型空间 mm。' +
-      '返回草图名（中文模板下叫「草图N」），后续 extrude/cut 不传 sketch 就会用它。',
+    description: '在实体面的平面上画草图。',
     parameters: {
       type: 'object',
       properties: {

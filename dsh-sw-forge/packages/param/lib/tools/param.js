@@ -16,9 +16,7 @@ export function makeParamTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_param_list',
-    description:
-      '列出模型里能改的尺寸：名字、当前值（mm）、所属特征；顺带给出配置名和方程式清单。' +
-      '改尺寸之前先调这个拿准确名字——尺寸名形如 D1@Sketch1、D2@Extrude1，猜不出来。',
+    description: '列出尺寸、配置和方程式。',
     parameters: {
       type: 'object',
       properties: {
@@ -58,10 +56,7 @@ export function makeParamTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_param_set',
-    description:
-      '按名字批量改尺寸，一次改多个。名字从 sw_param_list 里拿，值单位 mm。' +
-      'scope 决定改哪个配置：current=当前配置（默认），all=所有配置，指定配置名也可以。' +
-      '改完会自动重建，并回读实际值——写进去多少和读回来多少对不上会明确报出来。',
+    description: '按名字批量改尺寸值。',
     parameters: {
       type: 'object',
       properties: {
@@ -100,6 +95,10 @@ export function makeParamTools({ call }) {
         if (d.rebuildErrors !== undefined) {
           lines.push(d.rebuildErrors === 0 ? '重建无错误' : `重建错误 ${d.rebuildErrors} 处，检查刚才的值`)
         }
+        const sz = (v) => (Array.isArray(v) ? v.map((x) => round(x)).join(' × ') + ' mm' : null)
+        if (sz(d.boxBeforeMm) && sz(d.boxAfterMm)) {
+          lines.push(`包围盒: ${sz(d.boxBeforeMm)} → ${sz(d.boxAfterMm)}`)
+        }
         return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
@@ -109,9 +108,7 @@ export function makeParamTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_param_config',
-    description:
-      '配置管理：list 列出全部配置，activate 切到某个配置，add 新建一个配置。' +
-      '切配置会改变模型的实际形状，切完要重新 sw_forge_inspect 核对。',
+    description: '列出、切换或新建配置。',
     parameters: {
       type: 'object',
       properties: {
@@ -142,9 +139,7 @@ export function makeParamTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_param_equation',
-    description:
-      '方程式：list 看全部，add 追加一条，delete 按序号删。' +
-      '方程式的值是全局变量，别的尺寸可以直接引用名字，改一处全模型联动。',
+    description: '列出、新增或删除方程式。',
     parameters: {
       type: 'object',
       properties: {
@@ -174,9 +169,7 @@ export function makeParamTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_param_check',
-    description:
-      '设计自查：重建一遍，报出重建错误数、欠定义草图清单、特征统计。' +
-      '交付前跑一次——欠定义的草图意味着模型会因为一次误拖动就变形。',
+    description: '重建并报出错误数、欠定义草图和特征统计。',
     parameters: {
       type: 'object',
       properties: {

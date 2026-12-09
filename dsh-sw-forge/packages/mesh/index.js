@@ -24,11 +24,8 @@ export const Config = z.object({
 })
 
 const GUIDE = [
-  'SOLIDWORKS 网格与逆向（sw_mesh_* 工具）：STL 导入、网格统计、拟合曲面、偏差核对。',
-  '重要前提：STL 导入 SW 后是网格体（MeshBody），它没有 Face/Edge 拓扑，GetFaces() 返回空。所以圆角、打孔、抽壳、导出 STEP 对它都不成立，别试。',
-  '逆向的可行路线只有一条：sw_mesh_import 导入 → sw_mesh_info 量出包围盒当基准 → sw_mesh_to_surface 拟合成曲面 → sw_surf_stitch 缝合 → sw_surf_thicken 加厚 → sw_mesh_compare 核对偏差。',
-  'STL 没有单位信息，导入时 unit 一定要传对，否则整个模型会差 1000 倍。默认按 mm。',
-  '拟合曲面很慢（几十万面可能要几分钟），一次只处理一个网格体更稳。',
+  'SOLIDWORKS 网格与 STL（sw_mesh_*）。',
+  '工具功能：sw_mesh_import 导入 STL；sw_mesh_info 读 STL 统计与包围盒；sw_mesh_compare 比对 STL 与实体包围盒。',
 ].join('\n')
 
 /**

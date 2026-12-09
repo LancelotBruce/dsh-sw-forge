@@ -15,11 +15,7 @@ export function makeLogTools({ call }) {
   return [
     defineTool({
       name: 'sw_forge_log',
-      description:
-        '读这一轮建模的流水账（从新建第一个零件到保存关闭，每一步都记好了，不用先开录）。' +
-        'view=timeline 看逐步时间线（build 的草图/拉伸/切除会拆开逐条列），' +
-        'view=summary 看分段汇总（每建一个件做了几步、体积多少、存哪了、关了没）。' +
-        '复盘、写汇报、或者怀疑自己绕了弯路时读它。',
+      description: '读本轮操作的流水账。',
       parameters: {
         type: 'object',
         properties: {
@@ -54,9 +50,7 @@ export function makeLogTools({ call }) {
 
     defineTool({
       name: 'sw_forge_log_mark',
-      description:
-        '在流水账里插一条标记，比如"开始做杯子""这里改成了 Ø10 通孔"。' +
-        '回看时一眼就能找到分界，不用靠回忆 seq 号。只写日志，不动模型。',
+      description: '在流水账里写一条标记。',
       parameters: {
         type: 'object',
         properties: {

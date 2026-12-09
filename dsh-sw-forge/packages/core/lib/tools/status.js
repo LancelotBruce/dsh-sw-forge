@@ -11,9 +11,7 @@ import { textOnly, failure } from './common.js'
 export function makeStatusTool({ call }) {
   return defineTool({
     name: 'sw_forge_status',
-    description:
-      '检查 sw-forge 链路：Python 桥是否存活、SolidWorks 是否在运行、当前打开的是哪个文档。' +
-      '任何建模任务开始前先调这个；它报未连接时不要继续调其它 sw_forge_* 工具。',
+    description: '查 SolidWorks 连接状态和当前打开的文档数。',
     parameters: {
       type: 'object',
       properties: {},

@@ -35,9 +35,7 @@ export function makeSurfaceTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_surf_revolve',
-    description:
-      '旋转曲面：一条草图轮廓绕一根轴转出曲面。前提：草图画在零件里，且已经有一根轴或一条直边当回转轴。' +
-      '给草图名和角度；轴可以用 axis 指定，不指定时 SW 会尝试用草图里的中心线。',
+    description: '轮廓绕轴旋转成曲面。',
     parameters: {
       type: 'object',
       properties: {
@@ -68,9 +66,7 @@ export function makeSurfaceTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_surf_sweep',
-    description:
-      '扫描曲面：一条闭合或开放的轮廓草图沿一条路径草图扫出曲面。' +
-      '只支持同一零件里已有的两张草图；路径不能和轮廓自相交。',
+    description: '轮廓沿路径扫出曲面。',
     parameters: {
       type: 'object',
       properties: {
@@ -97,9 +93,7 @@ export function makeSurfaceTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_surf_loft',
-    description:
-      '放样曲面：多张轮廓草图依次放样成曲面，至少两张。' +
-      '轮廓顺序按数组顺序，SW 按选择顺序匹配对应点；形状扭曲时通常是轮廓起点没对齐。',
+    description: '多张轮廓依次放样成曲面。',
     parameters: {
       type: 'object',
       properties: {
@@ -133,9 +127,7 @@ export function makeSurfaceTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_surf_fill',
-    description:
-      '填充曲面：把一块闭合边界（若干边或是一圈曲面边）补成一张面。' +
-      '边界用 boundaries 给名字；不给时用当前选择集。分辨率越高面越细腻也越慢。',
+    description: '用闭合边界补成一张曲面。',
     parameters: {
       type: 'object',
       properties: {
@@ -162,9 +154,7 @@ export function makeSurfaceTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_surf_stitch',
-    description:
-      '缝合曲面：把零件里的多张曲面缝成一张，formSolid=true 时尝试缝成实体。' +
-      '不给 bodies 就缝当前零件里所有可见的曲面体。缝不上多半是间隙大于 tolerance。',
+    description: '把多张曲面缝合成一张或缝成实体。',
     parameters: {
       type: 'object',
       properties: {
@@ -192,9 +182,7 @@ export function makeSurfaceTools({ call }) {
 
   tools.push(defineTool({
     name: 'sw_surf_thicken',
-    description:
-      '曲面加厚：把选中的曲面变成有厚度的实体。这是曲面走向实体的最后一步，' +
-      '加厚后体积应该约等于 面积×厚度，可以用 sw_forge_inspect 复核。',
+    description: '给曲面加厚成实体。',
     parameters: {
       type: 'object',
       properties: {

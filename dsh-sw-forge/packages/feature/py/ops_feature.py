@@ -158,8 +158,25 @@ def _to_sketch_space(pt_mm, mat):
     return [sx, sy, sz]
 
 
+def _edge_span_mm(edge):
+    """直边的中点与长度（mm）。闭合边（圆）没有端点顶点，返回 None。"""
+    try:
+        a = list(sw_com._value(sw_com._value(edge, "GetStartVertex"), "GetPoint") or [])
+        b = list(sw_com._value(sw_com._value(edge, "GetEndVertex"), "GetPoint") or [])
+    except Exception:  # noqa: BLE001
+        return None
+    if len(a) < 3 or len(b) < 3:
+        return None
+    a = [float(v) / MM for v in a[:3]]
+    b = [float(v) / MM for v in b[:3]]
+    return {
+        "mid_mm": [round((a[i] + b[i]) / 2.0, 2) for i in range(3)],
+        "len_mm": round(sum((b[i] - a[i]) ** 2 for i in range(3)) ** 0.5, 2),
+    }
+
+
 def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5):
-    """用 SelectByRay 打一条射线，返回**真正被选中的边数**。
+    """用 SelectByRay 打一条射线，返回真正被选中的边（数量 + 每条的中点和长度）。
 
     2026-12-10 修：旧实现对 edges 列表里的每一条边都打一次同样的射线，再把
     SelectByRay 的 True 计数当结果——那等于"文档有多少条边"（射线命中时每次都
@@ -185,18 +202,27 @@ def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5):
         )
     except Exception as exc:  # noqa: BLE001
         log("SelectByRay 失败: %s" % exc)
-        return 0
+        return {"count": 0, "edges": []}
     if not hit:
-        return 0
+        return {"count": 0, "edges": []}
 
+    picked = []
     try:
         mgr = doc.SelectionManager
         total = mgr.GetSelectedObjectCount2(-1)
-        return sum(1 for i in range(1, total + 1)
-                   if mgr.GetSelectedObjectType3(i, -1) == 1)  # 1 = swSelEDGES
+        for i in range(1, total + 1):
+            if mgr.GetSelectedObjectType3(i, -1) != 1:  # 1 = swSelEDGES
+                continue
+            info = None
+            try:
+                info = _edge_span_mm(mgr.GetSelectedObject6(i, -1))
+            except Exception:  # noqa: BLE001
+                info = None
+            picked.append(info or {"mid_mm": None, "len_mm": None})
+        return {"count": len(picked), "edges": picked}
     except Exception as exc:  # noqa: BLE001
         log("读选择集失败: %s" % exc)
-        return 1 if hit else 0
+        return {"count": 1 if hit else 0, "edges": []}
 
 
 # ------------------------------------------------------------ 辅助：特征树
@@ -344,13 +370,15 @@ def feat_pick(args):
             edges.extend(body_edges)
         if not edges:
             raise sw_com.SwError("NO_EDGE：活动文档里没有可枚举的边")
-        count = _pick_edges_by_ray(doc, edges, origin_mm, direction_mm,
-                                   radius_mm=float(args.get("radius_mm") or 0.5))
+        picked = _pick_edges_by_ray(doc, edges, origin_mm, direction_mm,
+                                    radius_mm=float(args.get("radius_mm") or 0.5))
+        count = picked["count"]
         return {
             "ok": True,
             "op": "pick_edge",
             "selected": count,
-            "message": "射线选中 %d 条边" % count,
+            "edges": picked["edges"],
+            "message": ("射线选中 %d 条边" % count) if count else "射线没打中边",
         }
 
     # 选面

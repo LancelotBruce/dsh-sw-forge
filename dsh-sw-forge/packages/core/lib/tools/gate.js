@@ -15,10 +15,7 @@ export function makeGateTools({ call }) {
   return [
     defineTool({
       name: 'sw_gate_census',
-      description:
-        '只读清点当前 SolidWorks 里打开的全部文档：总数、未保存空壳（标题加创建序号）、' +
-        '有实体但未保存的文档、按类型分布、最近一次 op 的耗时。' +
-        '判断 agent 是在空转还是在正常批量生产时看它；不阻断任何操作。',
+      description: '清点当前打开的全部文档。',
       parameters: {
         type: 'object',
         properties: {},

@@ -223,7 +223,7 @@ def surf_revolve(args):
                 "也可以不给 axis，改在草图里画一条中心线" % axis
             )
 
-    rev_type = {"one": 0, "mid": 1, "two": 2}.get(str(args.get("revType") or "one"), 0)
+    rev_type = {"one": 0, "mid": 1, "two": 2}.get(str(sw_com.arg(args, "revType") or "one"), 0)
     fm = doc.FeatureManager
     feat = fm.InsertRevolvedRefSurface(
         math.radians(angle),
@@ -242,7 +242,7 @@ def surf_sweep(args):
     doc = _target_doc(sw, args)
     path = str(_need(args, "path"))
     profile = str(args.get("profile") or "").strip()
-    circular = bool(args.get("circularProfile", False))
+    circular = bool(sw_com.arg(args, "circularProfile", False))
     diameter = float(args.get("diameter") or 10.0)
     twist = float(args.get("twist") or 0.0)
 
@@ -353,7 +353,7 @@ def surf_stitch(args):
     sw = _sw(args)
     doc = _target_doc(sw, args)
     names = [str(n) for n in (args.get("bodies") or []) if str(n).strip()]
-    form_solid = bool(args.get("formSolid", True))
+    form_solid = bool(sw_com.arg(args, "formSolid", True))
     tol = float(args.get("tolerance") or 0.01)
     if tol <= 0:
         raise sw_com.SwError("BAD_REQUEST：tolerance 必须大于 0")

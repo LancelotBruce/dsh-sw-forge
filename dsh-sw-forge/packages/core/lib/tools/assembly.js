@@ -17,10 +17,7 @@ function round(n, digits = 2) {
 export function makeAssemblyTools({ call }) {
   const assembly = defineTool({
     name: 'sw_forge_assembly',
-    description:
-      '装配体组件账。action=list 列组件（名称/路径/配置/固定/压缩）；action=insert 插入已有零件或子装配（path 必填，x/y/z 是 mm 的期望位置）；action=fix / float 固定或浮动组件（components 给名字，空=全部）。' +
-      '注意：insert 的坐标是"尽力而为"——SolidWorks 插入时会按自己的规则对齐，实际位置以返回的 atMm 为准，不要拿 requestedMm 当事实。精确摆位需要配合（mate），本版未提供。' +
-      '目标零件若当前没在 SolidWorks 里打开，工具会自动静默载入再插入，插完关闭自己打开的那份，不留在你面前。',
+    description: '列装配体组件，或插入已有零件与子装配。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -84,9 +81,7 @@ export function makeAssemblyTools({ call }) {
 
   const interference = defineTool({
     name: 'sw_forge_interference',
-    description:
-      '装配体干涉检查：返回重叠的组件对与重叠体积（mm³）。verdict 是判据——"无干涉"就是 0 对；有干涉时逐对列出。' +
-      '干涉体积取决于装配摆位，摆位由插入/配合决定，不要拿它反推零件尺寸。',
+    description: '检查装配体干涉并给出重叠体积。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -119,8 +114,7 @@ export function makeAssemblyTools({ call }) {
 
   const bom = defineTool({
     name: 'sw_forge_bom',
-    description:
-      '装配体物料明细：按"文件+配置"聚合数量，压缩件不计。itemCount 是不同条目数，instanceCount 是实例总数。',
+    description: '统计装配体物料明细。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -149,11 +143,7 @@ export function makeAssemblyTools({ call }) {
 
   const study = defineTool({
     name: 'sw_forge_study',
-    description:
-      '参数扫描：一次给一批尺寸变体，逐个设值、重建、读体积/质量/包围盒，结束后把尺寸恢复原值。' +
-      'variants 最多 50 个，每个形如 {"label":"t=10","dims":{"D1@凸台-拉伸1@零件.Part":10}}。' +
-      'dims 的键必须是 sw_param_list 拿到的全名（含 @ 后缀），值单位 mm。' +
-      '判据：每个变体的 volumeMm3 应等于你能算出来的体积；restored 的 volumeMm3 必须等于扫描前——不等就是没恢复干净，别继续用这个文档。',
+    description: '批量试算尺寸变体，输出体积、质量和包围盒。',
     parameters: {
       type: 'object',
       additionalProperties: false,

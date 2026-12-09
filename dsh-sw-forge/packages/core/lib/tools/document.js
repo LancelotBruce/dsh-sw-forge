@@ -20,11 +20,7 @@ export function makeDocumentTools({ call }) {
   return [
     defineTool({
       name: 'sw_forge_new',
-      description:
-        '用 SolidWorks 默认模板新建一个空文档（不保存、不覆盖任何文件）。' +
-        '新建出来的零件没有名字，要落盘得接着调 sw_forge_save 并给 path。' +
-        '注意：只在确实需要一个全新零件时才用——要接着已有模型修改请改用 sw_forge_open 打开那个文件；' +
-        '上一步新建的文档还开着时，连续 new 会被守卫拒绝（DOC_BUDGET_REPEAT_NEW）。',
+      description: '新建空文档（零件、装配或工程图）。',
       parameters: {
         type: 'object',
         properties: {
@@ -66,9 +62,7 @@ export function makeDocumentTools({ call }) {
 
     defineTool({
       name: 'sw_forge_open',
-      description:
-        '打开一个已存在的 SolidWorks 文件。默认只读打开——要改模型请传 readOnly=false。' +
-        '已经打开的同一个文件不会重复打开。',
+      description: '打开指定路径的文档。',
       parameters: {
         type: 'object',
         properties: {
@@ -110,11 +104,7 @@ export function makeDocumentTools({ call }) {
 
     defineTool({
       name: 'sw_forge_close',
-      description:
-        '先保存、再关闭——把内存还回去，这是唯一会减少打开文档数的工具。' +
-        '有未保存改动时默认先存盘（已命名的原地存，未命名的自动存到 out 目录），存成功才关；存不上就不关，不会丢东西。' +
-        '默认只关本插件自己新建/打开的文档（sw_forge_new / sw_forge_open 过的），用户手动打开的零件一律不碰。' +
-        '一个零件约占 1.6 GB 内存，建完存盘后建议关掉再开下一个。',
+      description: '保存并关闭文档，释放内存。',
       parameters: {
         type: 'object',
         properties: {
@@ -190,9 +180,7 @@ export function makeDocumentTools({ call }) {
 
     defineTool({
       name: 'sw_forge_save',
-      description:
-        '保存文档。不给 path = 原地保存（文件必须已经命名过）；给 path = 另存为新文件。' +
-        '另存不会动源文件。',
+      description: '保存文档，或另存到新路径。',
       parameters: {
         type: 'object',
         properties: {

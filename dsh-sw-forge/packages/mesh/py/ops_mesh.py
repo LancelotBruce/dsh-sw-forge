@@ -229,7 +229,7 @@ def mesh_import(args):
     if os.path.splitext(path)[1].lower() != ".stl":
         raise sw_com.SwError("BAD_REQUEST：这个工具只接 .stl，收到 %s" % os.path.splitext(path)[1])
 
-    model_type = MODEL_TYPES.get(str(args.get("modelType") or "solid"), 2)
+    model_type = MODEL_TYPES.get(str(sw_com.arg(args, "modelType") or "solid"), 2)
     unit = UNITS.get(str(args.get("unit") or "mm"), 0)
 
     sw = _sw(args)

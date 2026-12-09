@@ -13,9 +13,7 @@ import { textOnly, withImage, failure, verifyBlock } from './common.js'
 export function makeInspectTool({ call }) {
   return defineTool({
     name: 'sw_forge_inspect',
-    description:
-      '读当前零件的物理信息：体积、表面积、质量、重心、包围盒，以及特征树。' +
-      '建模后必调——体积和你要的对不上，就是画错了，别接着往下做。',
+    description: '读文档的体积、质量、包围盒和特征清单。',
     parameters: {
       type: 'object',
       properties: {
@@ -49,9 +47,7 @@ export function makeDeliverTools({ call, ctx, getAttachments }) {
   return [
     defineTool({
       name: 'sw_forge_export',
-      description:
-        '导出当前文档：.stl / .step / .pdf / .dwg 等，看扩展名。只写目标文件，源文件不动。' +
-        '目标已存在时默认拒绝覆盖。',
+      description: '把当前文档导出为 STL、STEP、PDF 等文件。',
       parameters: {
         type: 'object',
         properties: {
@@ -76,11 +72,7 @@ export function makeDeliverTools({ call, ctx, getAttachments }) {
 
     defineTool({
       name: 'sw_forge_view',
-      description:
-        '看一眼模型现在长什么样：按 iso / front / top / right 四个标准视角各截一次，拼成一张带体积和包围盒的看板，' +
-        '同时把这张 PNG 直接送进对话。建模途中和建完之后都能调——体积对得上不代表形状对，' +
-        '拉伸方向反了、少切一刀、圆角做成倒角这些，只有看图才看得出来。' +
-        '不需要 SolidWorks 窗口可见，也不会把别的窗口截进来。',
+      description: '按四个标准视角出图，拼成一张看板。',
       parameters: {
         type: 'object',
         properties: {

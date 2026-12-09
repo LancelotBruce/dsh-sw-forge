@@ -91,11 +91,7 @@ const STEP = {
 export function makeBuildTool({ call }) {
   return defineTool({
     name: 'sw_forge_build',
-    description:
-      '在零件里画草图并拉伸/切除，一次调用可以包含多步（最多 60 步），按顺序执行。' +
-      '典型用法：先 sketch 画一个 rectangle，再 extrude；或者继续 sketch 画圆、cut 打孔。' +
-      '返回会带上体积、包围盒和新建的特征名——拿它和你要的尺寸对一下，对不上说明画错了。' +
-      '默认 atomic=true：中途某步失败会撤销本次已建的特征，零件回到调用前。',
+    description: '按图元列表画草图，再拉伸或切除成实体。',
     parameters: {
       type: 'object',
       properties: {

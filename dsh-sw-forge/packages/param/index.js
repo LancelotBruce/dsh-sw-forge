@@ -24,11 +24,8 @@ export const Config = z.object({
 })
 
 const GUIDE = [
-  'SOLIDWORKS 参数与配置（sw_param_* 工具）：改已有模型的尺寸、切配置、管方程式、交付前自查。',
-  '这些工具不造几何，只动已经存在的东西。空零件上什么都没得改——先有模型。',
-  '改尺寸前必须先 sw_param_list 拿准确名字（形如 D1@Sketch1、D2@Extrude1），不要自己拼。',
-  '值一律 mm。改完会自动重建并回读，写进去和读回来对不上会直接报出来。',
-  'sw_param_check 是交付前的最后一道：它会把欠定义草图列出来，这类模型被误拖一下就变形。',
+  'SOLIDWORKS 参数与配置（sw_param_*）。',
+  '工具功能：sw_param_list 列尺寸、配置与方程式；sw_param_set 按名字批量改尺寸；sw_param_config 列出、切换、新建配置；sw_param_equation 管理方程式；sw_param_check 重建并报错与欠定义草图。',
 ].join('\n')
 
 /**

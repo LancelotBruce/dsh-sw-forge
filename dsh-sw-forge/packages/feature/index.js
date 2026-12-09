@@ -26,12 +26,8 @@ export const Config = z.object({
 })
 
 const GUIDE = [
-  'SOLIDWORKS 特征（sw_feat_* 工具）：选择层、圆角、倒角、抽壳、阵列、孔、特征编辑。',
-  '圆角 / 倒角 / 抽壳 / 阵列 / 孔 全依赖 "先选中再调用"：必须先用 sw_feat_pick 把面或边选上，再调对应特征。',
-  'sw_feat_pick 选面：给 point_mm（距面最近的点）或 normal（法向量，点积 > 0.98）。选边：给 origin_mm + direction_mm 射线。',
-  '圆角半径和倒角宽度单位是毫米；角度单位是度，Python 侧自动换成 SW 内部的米和弧度。',
-  'sw_feat_hole 0.4.0 先只在 front 平面（z=0）上建草图 + 切除，实体面草图留到 0.4.1。',
-  '选不中面/边时，先用 sw_forge_inspect 查特征树里的准确名字和位置，不要凭记忆写坐标。',
+  'SOLIDWORKS 选择与特征（sw_feat_*）。',
+  '工具功能：sw_feat_pick 选面或选边；sw_feat_fillet 加圆角；sw_feat_chamfer 加倒角；sw_feat_shell 抽壳；sw_feat_pattern 线性或圆周阵列；sw_feat_hole 打圆孔；sw_feat_edit 改圆角半径或倒角宽度。',
 ].join('\n')
 
 /**
