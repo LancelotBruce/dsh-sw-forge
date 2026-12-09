@@ -486,10 +486,13 @@ def focus_doc(sw, name: str = ""):
     for doc in open_documents(sw):
         title = doc_title(doc)
         path = doc_path(doc)
+        stem = os.path.splitext(os.path.basename(path))[0].lower()
         if (
             lowered in (title.lower(), path.lower())
             or path.lower().endswith(os.sep + lowered)
             or os.path.basename(path).lower() == lowered
+            # 允许只给零件名（不带扩展名），如 doc=仪表盒底壳
+            or stem == lowered
         ):
             try:
                 sw.ActivateDoc3(title, False, 0, _byref_int(0))
@@ -497,6 +500,14 @@ def focus_doc(sw, name: str = ""):
                 sw.ActivateDoc2(title, False, _byref_int(0))
             return sw.ActiveDoc
     raise SwError(f"DOC_NOT_OPEN：没有打开名为 {name!r} 的文档")
+
+
+def is_read_only(doc) -> bool:
+    """文档是不是只读打开的（`IModelDoc2.IsOpenedReadOnly`，它是属性不是方法）。"""
+    try:
+        return bool(_value(doc, "IsOpenedReadOnly"))
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def is_dirty(doc) -> bool:
@@ -528,6 +539,12 @@ def save_in_place(doc) -> dict[str, Any]:
     不弹任何框。
     """
     out = {"ok": False, "dirty": True, "error": ""}
+    # 只读文档上 Save2 会弹"另存为"模态框，把 SW 主线程和整条桥一起卡死
+    # （2026-12-09 实测：120 s 超时，后续 status/census 全部 30 s 超时）。
+    # 这里必须先挡，不能用超时去兜。
+    if is_read_only(doc):
+        out["error"] = "READ_ONLY_DOC：文档是只读打开的，存不回去；要落盘请先 close 再用 open(readOnly=false) 重开（或另存）"
+        return out
     try:
         out["dirty"] = is_dirty(doc)
     except Exception:  # noqa: BLE001

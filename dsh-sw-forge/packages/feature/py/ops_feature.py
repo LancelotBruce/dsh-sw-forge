@@ -159,31 +159,44 @@ def _to_sketch_space(pt_mm, mat):
 
 
 def _pick_edges_by_ray(doc, edges, origin_mm, direction_mm, radius_mm=0.5):
-    """用 SelectByRay 把给定边列表里被射线命中的边选上。
+    """用 SelectByRay 打一条射线，返回**真正被选中的边数**。
 
-    射线从 origin_mm 沿 direction_mm 打，半径 radius_mm。TypeWanted=1 是 EDGE。
-    Append: 第一条边 Append=False，其余 Append=True（累加选择）。
-    返回被选中的边数。
+    2026-12-10 修：旧实现对 edges 列表里的每一条边都打一次同样的射线，再把
+    SelectByRay 的 True 计数当结果——那等于"文档有多少条边"（射线命中时每次都
+    True → 92，未命中时 → 0），和"命中几条边"毫无关系。表现就是同一射线时而
+    0 条时而几十条。正确做法：只打一次，然后从 SelectionManager 数选中的边。
+
+    TypeWanted=1 是 EDGE；Append=False 表示先清空选择。
     """
-    sw = _sw({})
-    ext = sw.get_Extension() if hasattr(sw, "get_Extension") else doc.Extension
-    count = 0
-    for i, edge in enumerate(edges):
-        try:
-            hit = ext.SelectByRay(
-                origin_mm[0] * MM, origin_mm[1] * MM, origin_mm[2] * MM,
-                direction_mm[0], direction_mm[1], direction_mm[2],
-                radius_mm * MM,
-                TYPEWANT_EDGE,
-                bool(i),  # Append: 第一条 False，其后 True
-                0,        # Mark
-                0,        # Option
-            )
-            if hit:
-                count += 1
-        except Exception as exc:  # noqa: BLE001
-            log("SelectByRay 第 %d 条边失败: %s" % (i, exc))
-    return count
+    ext = doc.Extension
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        hit = ext.SelectByRay(
+            origin_mm[0] * MM, origin_mm[1] * MM, origin_mm[2] * MM,
+            direction_mm[0], direction_mm[1], direction_mm[2],
+            radius_mm * MM,
+            TYPEWANT_EDGE,
+            False,   # Append
+            0,       # Mark
+            0,       # Option
+        )
+    except Exception as exc:  # noqa: BLE001
+        log("SelectByRay 失败: %s" % exc)
+        return 0
+    if not hit:
+        return 0
+
+    try:
+        mgr = doc.SelectionManager
+        total = mgr.GetSelectedObjectCount2(-1)
+        return sum(1 for i in range(1, total + 1)
+                   if mgr.GetSelectedObjectType3(i, -1) == 1)  # 1 = swSelEDGES
+    except Exception as exc:  # noqa: BLE001
+        log("读选择集失败: %s" % exc)
+        return 1 if hit else 0
 
 
 # ------------------------------------------------------------ 辅助：特征树
