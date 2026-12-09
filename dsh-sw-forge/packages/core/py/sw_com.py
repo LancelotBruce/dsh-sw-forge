@@ -1626,6 +1626,9 @@ def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True) -> dict[str, Any
     annotate：是否真的执行 AutoDimension2 标注（默认 True）。
     """
     _require_part(doc, "读尺寸")
+    entry_title = doc_title(doc)
+    entry_stem = os.path.splitext(entry_title)[0]
+    _activate_doc(doc, entry_title)
     for label, seg in (("seg_a", seg_a), ("seg_b", seg_b)):
         if not (isinstance(seg, (list, tuple)) and len(seg) == 2
                 and all(isinstance(p, (list, tuple)) and len(p) >= 3 for p in seg)):
@@ -1639,14 +1642,32 @@ def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True) -> dict[str, Any
     if not sketch_name:
         raise SwError("NO_ACTIVE_DOC：这个零件里没有草图（尺寸只能作用在草图上）")
 
-    dims_before = _display_dims(doc)
+    dims_before = _own_dims(doc, _display_dims(doc), entry_stem)
 
     mark = {"attempted": False, "ok": False, "return_code": None, "code": None,
             "baseline": None}
     if annotate:
         mark = _autodimension_baseline(doc, seg_a, seg_b)
 
-    dims = _display_dims(doc)
+    _activate_doc(doc, entry_title)  # 进草图/出草图会把活动文档切走，读之前拉回来
+    dims = _own_dims(doc, _display_dims(doc), entry_stem)
+    # 草绘尺寸不一定进显示尺寸链（2026-12-09 实测：D2@草图1 就漏在链外），
+    # 补一轮 D1..D4@{草图} 探测，created 才不会少报。
+    for idx in range(1, 5):
+        base = "D%d@%s" % (idx, sketch_name)
+        if any(str(d["name"]).rsplit("@", 1)[0] == base for d in dims):
+            continue
+        try:
+            one = doc.Parameter(base)
+        except Exception:  # noqa: BLE001
+            one = None
+        if one is None:
+            continue
+        try:
+            dims.append({"name": str(one.FullName),
+                         "value_mm": round(float(one.SystemValue) * 1000.0, 3)})
+        except Exception:  # noqa: BLE001
+            pass
     before_names = {d["name"] for d in dims_before}
     created = [d for d in dims if d["name"] not in before_names]
 
@@ -1701,9 +1722,68 @@ def dimension(doc, seg_a, seg_b, expect_mm=None, annotate=True) -> dict[str, Any
     }
 
 
-def _display_dims(doc, limit: int = 12) -> list[dict[str, Any]]:
-    """遍历特征树收集显示尺寸（名 + 值 mm）。"""
+def _doc_stem(doc) -> str:
+    """零件名（不带扩展名）。FullName 的后缀是 @<零件名>.Part，用来认领尺寸。"""
+    try:
+        return os.path.splitext(doc_title(doc))[0]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _own_dims(doc, dims: list[dict[str, Any]], stem: str | None = None) -> list[dict[str, Any]]:
+    """只留属于本文档的尺寸。
+
+    2026-12-09 实测：标注期间 SW 把活动文档切到另一个零件后，
+    `GetFirstDisplayDimension` 会吐**别的零件**的尺寸（FullName 后缀写着人家名字），
+    拿来算 created 就会虚报一堆"新尺寸"。后缀对不上的一律丢。
+    """
+    stem = stem or _doc_stem(doc)
+    if not stem:
+        return dims
+    out = []
+    for item in dims:
+        name = str(item.get("name") or "")
+        owner = name.rsplit("@", 1)[-1] if "@" in name else ""
+        if owner.endswith(".Part") or owner.endswith(".SLDPRT"):
+            if owner.split(".")[0] != stem:
+                continue
+        out.append(item)
+    return out
+
+
+def _activate_doc(doc, title: str | None = None) -> bool:
+    """把目标文档推到前台：显示尺寸链只保证认活动文档。
+
+    2026-12-09 实测坑：`ActivateDoc3` 是 (String Name, Boolean, Int32, Int32&)，
+    早先按 `(doc, 0)` 传参一直是失败的（静默 False），所以"打开后激活文档"从没生效过；
+    多文档并存时，进/出草图一回车，活动文档就跳回别的零件，尺寸清单跟着串味。
+    这里按标题激活并回读校验，成功返回 True。
+    """
+    try:
+        sw = connect()
+        want = title or doc_title(doc)
+        if not want:
+            return False
+        cur = _value(sw, "ActiveDoc")
+        if cur is not None and doc_title(cur) == want:
+            return True
+        errs = _byref_int(0)
+        _value(sw, "ActivateDoc3", want, False, 0, errs)
+        cur = _value(sw, "ActiveDoc")
+        return bool(cur is not None and doc_title(cur) == want)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _display_dims(doc, limit: int = 512) -> list[dict[str, Any]]:
+    """遍历特征树收集显示尺寸（名 + 值 mm）。
+
+    2026-12-09 修：原来 limit=12，仪表盒底壳那种零件光特征尺寸就 12 个，
+    新标出来的 D1@草图1 会被截在窗口外，created 判空 → 工具谎报"没有新增尺寸"。
+    同时按 FullName 去重，避免同一尺寸挂多处时重复计数。
+    """
     dims: list[dict[str, Any]] = []
+    seen: set[str] = set()
     f = _value(doc, "FirstFeature")
     while f is not None and len(dims) < limit:
         try:
@@ -1714,10 +1794,13 @@ def _display_dims(doc, limit: int = 12) -> list[dict[str, Any]]:
             try:
                 dim = _value(dd, "GetDimension2", 0)
                 if dim is not None:
-                    dims.append({
-                        "name": str(dim.FullName),
-                        "value_mm": round(float(dim.SystemValue) * 1000.0, 3),
-                    })
+                    name = str(dim.FullName)
+                    if name and name not in seen:
+                        seen.add(name)
+                        dims.append({
+                            "name": name,
+                            "value_mm": round(float(dim.SystemValue) * 1000.0, 3),
+                        })
             except Exception:  # noqa: BLE001
                 pass
             try:

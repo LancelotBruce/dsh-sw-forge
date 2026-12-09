@@ -1,10 +1,10 @@
 # 工具一览与未竟目标
 
-2026-12-08 · dsh-sw-forge 五包 35 个工具（**统一版本 0.1.3**；feature 真机验收；2026-12-09 补 dimension 可标注版） · 真机 SW2024 验收结论
+2026-12-09 · dsh-sw-forge 五包 39 个工具（**core 0.1.4，其余四包 0.1.3**；装配/干涉/BOM/参数扫描为 2026-12-09 新增） · 真机 SW2024 验收结论
 
-> **版本口径（2026-12-09）**：五包统一记 `0.1.3`（原 core 0.3.0 / feature 0.4.0 / surface·mesh·param 0.2.0 仅作历史）。
+> **版本口径（2026-12-09）**：core 抬到 `0.1.4`（新增 `assembly`/`interference`/`bom`/`study` 四个 op）；feature / surface / mesh / param 仍 `0.1.3`。下一次整体发版时五包再统一。
 >
-> **计数口径（2026-12-09 核）**：对外注册工具 **35 个**（core 14 / feature 7 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **36 个**（core 14 含 `journal`/`journal_mark`、feature 7、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 36。
+> **计数口径（2026-12-09 核）**：对外注册工具 **39 个**（core 18 / feature 7 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **40 个**（core 18 含 `journal`/`journal_mark`、feature 7、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 40。
 
 
 
@@ -12,7 +12,7 @@
 
 ## 工具清单
 
-### core — `dsh-sw-forge`（13 个，全过）
+### core — `dsh-sw-forge`（18 个）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -28,7 +28,11 @@
 | `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线（build 的草图/拉伸逐条展开）、`view=summary` 分段汇总（几步/体积/存哪/关了没/内存） |
 | `sw_forge_log_mark` | 往流水账里插一条人工标记（"开始做杯子"），不动模型 |
 | `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
-| `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标 1 个基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读。一次只出 1 个尺寸，第二方向待补（见 docs §5 #12） |
+| `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读。**实测 120×80 矩形两个方向都出（`D1@草图1=120`、`D2@草图1=80`）**，旧结论"一次只出 1 个"在窄长比接近的矩形上不成立，但别默认次次两个方向都有（见 docs §5 #12） |
+| `sw_forge_assembly` | 装配组件账：`list` 列组件（名称/路径/配置/固定/压缩）、`insert` 插零件或子装配（x/y/z 是期望 mm，**SW 会自己对齐，实际位置看返回的 `atMm`**）、`fix`/`float` 固定/浮动。**本版无 mate**：精确摆位要先在 SolidWorks 里配合好 |
+| `sw_forge_interference` | 装配干涉检查：重叠组件对 + 重叠体积 mm³，`verdict` 直接给"无干涉/有 N 处"。体积随摆位变，不能反推零件尺寸 |
+| `sw_forge_bom` | 物料明细：按"文件+配置"聚合数量，压缩件不计；`itemCount` 是条目数、`instanceCount` 是件数 |
+| `sw_forge_study` | 参数扫描：≤50 个尺寸变体逐个设值、重建、读体积/包围盒，结束恢复原值；**真机实测**板 100×100×20，t=10→100000、t=40→400000、恢复 200000 全对 |
 
 
 ### surface — `dsh-sw-forge-surface`（6 个，全过）
@@ -55,23 +59,28 @@
 
 | 工具 | 能干什么 |
 | --- | --- |
-| `sw_feat_pick` | 选面（法向/最近点）或选边（射线 SelectByRay） |
+| `sw_feat_pick` | 选面（法向/最近点）或选边（射线 SelectByRay）。**选边不可靠**：射线会命中全模型的平行边，`radius` 压不住；圆角/倒角请改走 `sw_forge_build` 的 `edges_at` 给精确边中点 |
 | `sw_feat_fillet` | 圆角，Options=2（SW2024 实测必填） |
 | `sw_feat_chamfer` | 倒角，ChamferType=1（SW2024 实测必填） |
 | `sw_feat_shell` | 抽壳，IModelDoc2.InsertFeatureShell |
 | `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征 |
-| `sw_feat_hole` | front 平面圆孔（草图圆 + 切除，非标准件特征） |
+| `sw_feat_hole` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
 | `sw_feat_edit` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
 
 ### param — `dsh-sw-forge-param`（5 个，语法待对齐一项）
 
 | 工具 | 能干什么 |
 | --- | --- |
-| `sw_param_list` | 列出全部尺寸名 |
+| `sw_param_list` | 列出全部尺寸名：特征级走 `GetFirstDisplayDimension` 链，草图特征再补 `D1..Dn@{草图名}` 探测（`source: feature/sketch`）。改外形长宽前先看这里有没有草图尺寸 |
 | `sw_param_check` | 校验尺寸 |
-| `sw_param_set` | 改尺寸值 |
+| `sw_param_set` | 改尺寸值（只认 `sw_param_list` 里出现的名字） |
 | `sw_param_config` | 配置管理 |
 | `sw_param_equation` | 方程式（Add2 语法待对齐） |
+
+> **改外形尺寸的固定两步**：草图是坐标直画的，默认**没有驱动尺寸**，所以 `sw_param_set` 改不动 120/130 这类轮廓尺寸。正确顺序是
+> `sw_forge_dimension`（AutoDimension2 基准线法，生成 `D1@草图1`）→ 从 `created` 拿真名 → `sw_param_set` 改值 → 重建。
+> 实测常能一次标出两个方向（D1 长、D2 宽），但没有保证，缺的方向仍需界面手工补（docs §5 #12）。
+> 另一条同样要紧：草图若有对称/中点约束，改尺寸才会两边一起长；坐标直画的矩形只会朝一边推。
 
 ---
 

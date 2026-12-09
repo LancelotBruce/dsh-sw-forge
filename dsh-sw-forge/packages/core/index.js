@@ -30,6 +30,7 @@ import { makeDimensionTool } from './lib/tools/dimension.js'
 import { makeInspectTool, makeDeliverTools } from './lib/tools/inspect.js'
 import { makeGateTools } from './lib/tools/gate.js'
 import { makeLogTools } from './lib/tools/log.js'
+import { makeAssemblyTools } from './lib/tools/assembly.js'
 
 export const name = 'dsh-sw-forge'
 
@@ -67,6 +68,8 @@ const GUIDE = [
   'sw_forge_save 不给 path 是原地保存（文档必须已有名字）；给 path 是另存。sw_forge_export 只写目标文件，不动源文件。',
   '每一步都自动有流水账，不用手动开录：sw_forge_log 读它（view=timeline 看逐步，view=summary 看每轮建了什么/几步/体积/存哪/关了没），sw_forge_log_mark 插标记（"开始做杯子"这种）。复盘、写汇报、或意识到自己在绕路时读它；落盘位置由 env SW_FORGE_LOG_DIR 定，默认 D:\\DSH-MODELING\\work\\logs。',
   '文档预算守卫：sw_forge_new 和 sw_forge_open 会数当前打开的文档——未保存空壳超过 3 个、总数超过 25 个、或本次会话连续新建超过 2 次（maxNewDocs 可调）就拒绝。拒绝时错误码区分 DOC_BUDGET_BLANK（空壳超限，先 build 或 save 当前件）、DOC_BUDGET_TOTAL（总数超限，先关文档）、DOC_BUDGET_REPEAT_NEW（连续新建超限，上一步新建的文档还开着——直接在它上面接着 build，或先 save 再 close）。空壳/连续新建两档触线时守卫会先自动收掉自己建的未落盘文档再判定，所以放行不代表没发生回收。确实要放行传 force=true。sw_gate_census 只读清点现状，看不清就用它。',
+  '装配：sw_forge_new type=assembly，然后 sw_forge_assembly action=insert 逐个插零件（x/y/z 是期望位置，SW 会按自己的规则对齐，实际位置信返回的 atMm）。插完用 sw_forge_interference 查重叠（verdict 是判据）、sw_forge_bom 数件。本版没有 mate：要精确摆位，先在 SolidWorks 里配合好，再用工具读。装配文档同样建完就 save 再 close。',
+  '参数扫描：sw_forge_study 一次喂一批尺寸变体（最多 50），逐个设值、重建、读体积与包围盒，结束自动恢复原值。尺寸名必须用 sw_param_list 的全名（D1@凸台-拉伸1@零件.Part 这种），值单位 mm。判据：每个变体的体积要等于你算出来的体积；restored 的体积必须等于扫描前，不等就是没恢复干净，别继续在这个文档上干活。',
   '曲面和网格都按「先选中再调用」工作：要传草图名或边/面的选择，不要指望工具自己猜你想选哪块。',
   '不要声称一个你没读回来的数值。',
 ].join('\n')
@@ -119,6 +122,7 @@ export async function apply(ctx, config) {
     ...makeDeliverTools({ call, ctx, getAttachments: () => attachmentsService }),
     ...makeGateTools({ call }),
     ...makeLogTools({ call }),
+    ...makeAssemblyTools({ call }),
   ]
 
   ctx.inject(['tools'], (toolCtx) => {

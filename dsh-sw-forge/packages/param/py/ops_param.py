@@ -20,6 +20,8 @@
 状态：0.1.0 未实机验证。
 """
 
+import os
+
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, log
 
@@ -64,9 +66,74 @@ def _feature_name(feat):
         return ""
 
 
+SKETCH_KIND = "ProfileFeature"
+PROBE_MAX_INDEX = 30
+PROBE_MISS_LIMIT = 3
+
+
+def _feature_kind(feat):
+    try:
+        return str(sw_com._value(feat, "GetTypeName2") or "")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _base_key(name):
+    """D1@草图1@零件.Part → D1@草图1。去重用：显示尺寸链给的是 FullName，
+    探测用的是不带零件后缀的短名，不归一化就会把同一尺寸列两遍。"""
+    parts = str(name or "").split("@")
+    return "@".join(parts[:2]) if len(parts) >= 2 else str(name or "")
+
+
+def _probe_sketch_dims(doc, fname, seen, out, limit):
+    """草图草绘尺寸只认 doc.Parameter("D{n}@{草图名}")。
+
+    2026-12-09 实机结论：IFeature.GetFirstDisplayDimension 对草图特征返回空，
+    草图里的驱动尺寸（D1@草图1 这类）一个都列不出来 —— 于是"改外形长宽"整条路
+    断在枚举这一步（仪表盒底壳考题的验收 5/6 就是这么挂的）。
+    这里按 D1..D30 探测，连续 3 个探不到就停，避免无谓的 COM 往返。
+    """
+    miss = 0
+    for index in range(1, PROBE_MAX_INDEX + 1):
+        if len(out) >= limit:
+            return
+        name = "D%d@%s" % (index, fname)
+        if name in seen or _base_key(name) in seen:
+            continue
+        try:
+            dim = doc.Parameter(name)
+        except Exception:  # noqa: BLE001
+            dim = None
+        if dim is None:
+            miss += 1
+            if miss >= PROBE_MISS_LIMIT:
+                return
+            continue
+        miss = 0
+        full = name
+        try:
+            full = str(dim.FullName or name)
+        except Exception:  # noqa: BLE001
+            pass
+        seen.add(full)
+        seen.add(name)
+        try:
+            value_mm = float(dim.SystemValue) * 1000.0
+        except Exception:  # noqa: BLE001
+            value_mm = float("nan")
+        out.append({"name": full, "valueMm": value_mm, "feature": fname, "source": "sketch"})
+
+
 def _collect_dimensions(doc, limit):
-    """遍历特征 → 显示尺寸 → IDimension。拿的是 FullName，可以直接喂 doc.Parameter。"""
+    """遍历特征 → 显示尺寸 → IDimension，草图特征再补一轮 Parameter 探测。
+
+    拿的是 FullName，可以直接喂 doc.Parameter / SetSystemValue3。
+    2026-12-09 修：只走显示尺寸链会漏掉草绘尺寸（轮廓长宽就在里面），
+    所以 ProfileFeature 额外探测 D1..Dn@{草图名}，按 FullName 去重，
+    source 标 feature / sketch 以示来源。
+    """
     out = []
+    seen = set()
     for feat in _features(doc):
         if len(out) >= limit:
             break
@@ -74,7 +141,7 @@ def _collect_dimensions(doc, limit):
         try:
             dd = sw_com._value(feat, "GetFirstDisplayDimension")
         except Exception:  # noqa: BLE001
-            continue
+            dd = None
         guard = 0
         while dd is not None and len(out) < limit and guard < 200:
             guard += 1
@@ -84,17 +151,27 @@ def _collect_dimensions(doc, limit):
                 dim = None
             if dim is not None:
                 try:
-                    out.append({
-                        "name": str(dim.FullName),
-                        "valueMm": float(dim.SystemValue) * 1000.0,
-                        "feature": fname,
-                    })
-                except Exception as exc:  # noqa: BLE001
-                    log("读尺寸失败（%s）: %s" % (fname, exc))
+                    name = str(dim.FullName)
+                except Exception:  # noqa: BLE001
+                    name = ""
+                if name and name not in seen:
+                    try:
+                        seen.add(name)
+                        seen.add(_base_key(name))
+                        out.append({
+                            "name": name,
+                            "valueMm": float(dim.SystemValue) * 1000.0,
+                            "feature": fname,
+                            "source": "feature",
+                        })
+                    except Exception as exc:  # noqa: BLE001
+                        log("读尺寸失败（%s）: %s" % (fname, exc))
             try:
                 dd = sw_com._value(dd, "GetNext3")
             except Exception:  # noqa: BLE001
                 dd = None
+        if _feature_kind(feat) == SKETCH_KIND:
+            _probe_sketch_dims(doc, fname, seen, out, limit)
     return out
 
 
@@ -170,15 +247,19 @@ def param_list(args):
     sw = _sw(args)
     doc = _target_doc(sw, args)
     limit = int(args.get("limit") or 200)
+    title = sw_com.doc_title(doc)
+    stem = os.path.splitext(title)[0]
+    sw_com._activate_doc(doc, title)  # 显示尺寸链只认活动文档，先拉回前台
     configs, active = _configurations(doc)
     equations, eq_error = _equations(doc)
     data = {
         "ok": True,
-        "doc": sw_com.doc_title(doc),
+        "doc": title,
+        "docActive": sw_com.doc_title(sw_com._value(sw, "ActiveDoc")) == title,
         "configurations": configs,
         "activeConfiguration": active,
         "equations": equations,
-        "dimensions": _collect_dimensions(doc, limit),
+        "dimensions": sw_com._own_dims(doc, _collect_dimensions(doc, limit), stem),
     }
     if eq_error:
         data["error"] = eq_error
@@ -196,6 +277,10 @@ def param_set(args):
     configs, _active = _configurations(doc)
     which, config_names = _resolve_scope(args.get("scope"), configs)
 
+    title = sw_com.doc_title(doc)
+    stem = os.path.splitext(title)[0]
+    sw_com._activate_doc(doc, title)  # 别在"活动文档是别人"的时候改尺寸
+
     results = []
     changed = 0
     for item in values:
@@ -207,6 +292,12 @@ def param_set(args):
             continue
         if not name:
             results.append({"name": "", "ok": False, "error": "缺 name"})
+            continue
+        # 尺寸名后缀写着零件名：@别的零件 一律不写（2026-12-09 实测撞过一次跨文档写入）
+        owner = name.rsplit("@", 1)[-1] if "@" in name else ""
+        if (owner.endswith(".Part") or owner.endswith(".SLDPRT")) and owner.split(".")[0] != stem:
+            results.append({"name": name, "ok": False,
+                            "error": "这个尺寸属于别的文档（%s），拒绝跨文档写入" % owner})
             continue
 
         try:

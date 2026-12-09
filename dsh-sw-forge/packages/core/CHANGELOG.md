@@ -6,13 +6,64 @@
 一律并进当前未发布的那个版本，不另开新号；修掉自己上一轮引入的 bug，也不单独立版本。
 只有用户实际用过一轮、确认这批可以了，才抬号。
 
-> **版本口径（2026-12-09）**：五个包统一记 `0.1.3`（对外版本）。此前过程号 core `0.3.0` / feature `0.4.0` / surface·mesh·param `0.2.0` 只作历史，见下文各节。
+> **版本口径（2026-12-09）**：core 现为 `0.1.4`（新增装配/干涉/BOM/参数扫描四个 op，待 DSH 会话验收）；
+> feature / surface / mesh / param 仍 `0.1.3`。此前过程号 core `0.3.0` / feature `0.4.0` / surface·mesh·param `0.2.0` 只作历史。
+
+---
+
+## [0.1.4] - 2026-12-09
+
+补齐装配四件：`assembly` / `interference` / `bom` / `study`（对照 dsh-solidworks 0.2.1 的缺口清单）。
+python 层已在本机 SW2024 实机跑通；**DSH 会话内尚未验收**，装好后要在真实会话里调一次再抬正。
+
+### 新增
+
+- **`assembly`**：`action=list / insert / fix / float`。insert 走 `AddComponent5`，
+  失败退 `InsertComponents2`；`fix`/`float` 走"选中组件 → FixComponent/UnfixComponent"。
+  **没有 mate**：跨组件选面的配合单独排期（见 `D:\DSH-MODELING\assets\plans\`）。
+- **`interference`**：`InterferenceDetectionManager`。late-bound 下 `GetInterferences` 会被
+  解析成属性返回 None，改为"调用式 / 属性式 / dispid 直调"三路兜底；拿不到数组时用
+  dispid 2 的计数兜底，计数 >0 而取不到详情就报 `COM_NULL`，不假装"无干涉"。
+- **`bom`**：顶层组件按"文件+配置"聚合，压缩件不计。
+- **`study`**：≤50 个尺寸变体，逐个设 `SystemValue` → 重建 → 读体积/包围盒，结束恢复原值并回读核对。
+
+### 修复（都来自这次实机踩坑）
+
+- **`AddComponent5` 的 X/Y/Z 是米，不是 mm**：早先按 `mm*1000` 传，组件被扔到 50 km 外，
+  `interference` 报 0，看起来像"算法不灵"。现按 `mm/1000` 传；同时**不回显请求位置**，
+  改为读回 `Transform2.ArrayData[9:12]` 的真实平移——实测 SW 会自己对齐，请求 0 也可能落在
+  `-质心` 处，回显请求值等于撒谎。
+- **组件 `GetPathName` 在本机是属性**：`comp.GetPathName()` 抛 `TypeError('str' object is not
+  callable)`，异常被吞后 `path` 恒为空，BOM 全成了"未落盘的虚拟件"。统一走 `sw_com._value`。
+- **`Transform2.ArrayData` 布局**：前 9 个数是 3×3 旋转，第 10~12 个是平移（米），尾巴 4 个
+  `(1,0,0,0)`；不是标准 4×4 行主序，按 12~15 取会永远是 0。
+- **`EditRebuild3` 是属性不是方法**：`doc.EditRebuild3()` 直接 TypeError，重建一律走 `sw_com.rebuild`。
+
+### 已知未修
+
+- `AssemblySmokeA/B` 的插入位置每次都不同（SW 按自己的规则对齐），**坐标参数实际不生效**；
+  精确摆位要等 mate，或先在 SW 里手动配合。
+- 干涉结果的 `components` 列表恒为空（`IInterference.GetComponents2` 在本机取不到），
+  只能报体积，报不出"是哪两个零件"。
 
 ---
 
 ## [0.1.3] - 2026-12-09
 
 dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸）+ 五个重复 op 摘除 + 桥超时自愈。
+
+### 修复（2026-12-09 第三轮：草图尺寸参数化，直连实机）
+
+- **`_display_dims` 的 `limit=12` 会把新尺寸截掉**：仪表盒底壳光特征尺寸就 9 个，标注出来的
+  `D1@草图1` 排在后面直接被切，`created` 判空 → 工具谎报"没有新增尺寸（已标注过）"。
+  上限提到 512 并按 FullName 去重。
+- **`dimension` 的 created 少报**：`D2@草图1=80` 本来就标出来了，但显示尺寸链读不到它。
+  现在读完之后按 `D1..D4@{草图}` 补一轮 `doc.Parameter` 探测，两个方向都能报出来
+  （"一次只出 1 个基准尺寸"这条旧结论在 120×80 矩形上不成立，实测两个都出）。
+- **跨文档串味**：进/出草图会把活动文档切走，`GetFirstDisplayDimension` 会返回**别的零件**
+  的尺寸，created 里凭空多出 9 条 `@AssemblySmokeB.Part`。新增 `_own_dims()` 按 FullName
+  后缀认领（`@<零件名>.Part`），`_activate_doc()` 在读之前把目标文档拉回前台。
+- `_display_dims` 与 `dimension` 都过一遍 `_own_dims`，回包里的尺寸清单只剩本文档的。
 
 ### 修复（DSH 八步自检暴露，2026-12-09 第二轮）
 
