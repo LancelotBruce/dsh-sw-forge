@@ -4,13 +4,13 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 
 | 包 | 域 | 前缀 | 工具 |
 | --- | --- | --- | --- |
-| dsh-sw-forge | 文档、建模、检查、装配 | `sw_forge_` / `sw_gate_` | 16 |
+| dsh-sw-forge | 文档、建模、检查、装配 | `sw_forge_` / `sw_gate_` | 18 |
 | dsh-sw-forge-feature | 圆角、倒角、抽壳、阵列、孔 | `sw_feat_` | 7 |
 | dsh-sw-forge-surface | 曲面 | `sw_surf_` | 6 |
 | dsh-sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | dsh-sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 31 个工具。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+共 39 个工具。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 ## 安装
 
@@ -45,9 +45,10 @@ SolidWorks 单实例，"当前选中了哪个面、哪条边"是全局状态。�
 ## 已知限制
 
 - Simulation：`cosworks.dll` 是纯 C++ 接口，需 `ISldWorks::LoadAddIn` 传 DLL 路径，不能靠 AddIn 自动加载
-- 只读文档跳过 `Save2`，否则模态框会卡死 SolidWorks 主线程
+- 只读文档跳过 `Save2`，否则模态框会卡死 SolidWorks 主线程（现在前置 `is_read_only` 守卫，直接回 `READ_ONLY_DOC`）
 - 草图步骤偶发阻塞（未复现，不加重试）
-- `sw_param_equation` 的方程式语法待对齐
+- `sw_feat_edit` 在后期绑定 COM 下写入不持久，改参数走 `sw_param_set`
+- 参数命名历史包袱：几何参数 snake_case、文档级参数 camelCase；两种写法都收（`readOnly` / `read_only`），新工具建议统一 snake_case
 
 ## 仓库
 

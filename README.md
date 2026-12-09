@@ -1,20 +1,20 @@
 # dsh-sw-forge
 
-![version](https://img.shields.io/badge/version-0.1.2-blue) ![platform](https://img.shields.io/badge/SolidWorks-2024-orange) ![license](https://img.shields.io/badge/license-MIT-green)
+![version](https://img.shields.io/badge/version-0.1.4-blue) ![platform](https://img.shields.io/badge/SolidWorks-2024-orange) ![license](https://img.shields.io/badge/license-MIT-green)
 
-给 [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness) 用的 SolidWorks 自动化插件套件。五个包、35 个工具，共用一条 Python COM 通道和同一个 SolidWorks 实例。
+给 [DeepSeek Harness](https://github.com/deepseek-ai/DeepSeek-Harness) 用的 SolidWorks 自动化插件套件。五个包、39 个工具，共用一条 Python COM 通道和同一个 SolidWorks 实例。
 
 ## 包一览
 
 | 包 | 工具 | 前缀 | 能力 | 依赖 |
 | --- | --- | --- | --- | --- |
-| `dsh-sw-forge` | 14 | `sw_forge_*` / `sw_gate_*` | 文档、草图、拉伸/切除、**尺寸标注**、检查、保存、**关文档**、导出、四视角看板、录制回放、面上草图、清点 | 必装，通道归它 |
+| `dsh-sw-forge` | 18 | `sw_forge_*` / `sw_gate_*` | 文档、草图、拉伸/切除、**尺寸标注（可按草图名指定）**、检查、保存、**关文档**、导出、四视角看板、录制回放、面上草图、清点、装配/干涉/BOM/参数扫描 | 必装，通道归它 |
 | `dsh-sw-forge-feature` | 7 | `sw_feat_*` | 选面选边、圆角、倒角、抽壳、线性/圆周阵列、孔、改特征（受限） | core |
 | `dsh-sw-forge-surface` | 6 | `sw_surf_*` | 曲面：旋转、扫掠、放样、补面、缝合、加厚 | core |
 | `dsh-sw-forge-mesh` | 3（+1 封存） | `sw_mesh_*` | 网格与 STL：导入、三角面统计、bbox 对比 | core |
 | `dsh-sw-forge-param` | 5 | `sw_param_*` | 尺寸、配置、方程式 | core |
 
-合计 35 个工具（其中 32 个已真机验收）。功能包不装就不出现对应工具，不占上下文。
+合计 39 个工具（其中 37 个可直接用；`feat_edit` 受限、`sketch_face` 待一次会话验收）。功能包不装就不出现对应工具，不占上下文。
 
 ## 为什么拆成五个包
 
@@ -72,7 +72,13 @@ sw_forge_close({})                         // 不关就一直占内存，一个�
 
 ## 状态
 
-**版本口径（2026-12-09）**：五个包统一记 `0.1.2`；此前过程号 0.1.1 / 0.3.0（core）、0.4.0（feature）、0.2.0（surface / mesh / param）只作历史，见各包 `CHANGELOG.md`。
+**版本口径（2026-12-10）**：五个包统一记 `0.1.4`；此前过程号 0.1.1 / 0.3.0（core）、0.4.0（feature）、0.2.0（surface / mesh / param）只作历史，见各包 `CHANGELOG.md`。0.1.4 之后的修复（`readOnly` 别名、`dimension.sketch`、`param_set` 包围盒回包、`feat_pick` 边明细）尚未抬号，并入下一个未发布版本。
+
+**0.1.4 之后（2026-12-10，未抬号）** 修掉三处真机缺陷：
+
+- **`feat_pick` 选边重写**。旧实现给 edges 列表里每条边都打一次同一条射线、把 `SelectByRay` 的 True 累加，结果等于"文档有多少条边"（底壳实测 92），表现为同一射线时而 0 条时而几十条。现在只打一次、从 `SelectionManager` 数真正的选中边，并回传每条边的中点与长度。实测对 92 条边的底壳，对着边中点打 72 条垂直射线 72 发 72 中。
+- **参数写法兼容**。几何参数是 snake_case（`point_mm`）、文档级参数是 camelCase（`readOnly` / `outDir` / `saveAs`），调用方写成 `read_only` 会被 schema 静默丢弃、回落到默认值（就是"强制只读"那次）。现在五份 `registry.js` 自动补 snake 别名并在 execute 前折算，py 侧 `sw_com.arg()` 也两种都认。
+- **`param_set` 回包带包围盒前后值**，改尺寸后几何到底动没动、动了多少，一次就能看出来。
 
 0.1.1 在 SolidWorks 2024 上完成首轮实机联调：当时的 23 个工具跑过一遍，修复 7 类真机问题——COM 调用参数（`VARIANT` / 零参属性取 `_value`）、模型空间草图点投影到草图局部 2D、`OpenDoc6` 缺 `Configuration`、保存到当前文档时 `WinError 32`、选择上下文（`Select2` 显式文档、body 经 feature 选）、放样 `mark`、`Callout` 参数。
 
@@ -80,9 +86,18 @@ sw_forge_close({})                         // 不关就一直占内存，一个�
 
 close 同时改成**先保存再关闭**：存完确认脏标记清了才关，存不上就不关；守卫的自动回收同样先落盘。顺带修掉 `Save2` 返回值被当布尔（`0` 才是成功，原来每次原地保存都误报失败）。
 
+**0.1.4（2026-12-10）** 是当前的参数化闭环版：
+
+- **改尺寸真的能改了**。`param_set` 改 `D1@草图1` 120→140，读回 140，包围盒 130→145，回包直接给 `boxBeforeMm` / `boxAfterMm`。`param_equation` 转正（`Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)`），从动尺寸跟着走。
+- **`dimension` 支持 `sketch` 参数**：多草图零件可以逐张标，否则永远只标第一张。
+- **`open(read_only=false)` 真的不是只读了**：`readOnly` / `read_only` / `doc` / `doc_name` 这些 snake 写法以前被 schema 静默丢弃，现在自动折算。
+- **只读文档的 `save` 不再卡桥 120 秒**：前置 `is_read_only` 守卫，直接回 `READ_ONLY_DOC`，不进 SW。
+
+配合这套工具，`assets\gear\仪表盒底壳.SLDPRT` 完成参数化：`草图1`(120×80) + `草图2`(130×90) + 方程 `"D1@草图2" = "D1@草图1" + 10`，改 120→140 后包围盒 150×90×45。
+
 **0.1.2（2026-12-09）** 做三件事：
 
-- **草图尺寸能真标了**。`sw_forge_dimension` 用 `ISketch.AutoDimension2` 的基准线法：先给竖线打 `mark=2`（水平基准）、横线打 `mark=4`（垂直基准），再 `AutoDimension2(1,1,-1,1,-1)`，`rv=0` 即成功（实测 0.03–0.1 s 生成 `D1@草图1=40`）。死锁的真正原因是**没选基准线**——`AddDimension2` / `AddAlongXDimension` / 不带 mark 的 `AutoDimension` 依旧会卡死主线程，本套一律不用。已知限制：一次只稳定产出 1 个基准尺寸，第二个方向需界面手工补。
+- **草图尺寸能真标了**。`sw_forge_dimension` 用 `ISketch.AutoDimension2` 的基准线法：先给竖线打 `mark=2`（水平基准）、横线打 `mark=4`（垂直基准），再 `AutoDimension2(1,1,-1,1,-1)`，`rv=0` 即成功（实测 0.03–0.1 s 生成 `D1@草图1=40`）。死锁的真正原因是**没选基准线**——`AddDimension2` / `AddAlongXDimension` / 不带 mark 的 `AutoDimension` 依旧会卡死主线程，本套一律不用。（当时以为"一次只能出 1 个尺寸"，12-10 在干净矩形上被推翻：两个方向一次都出，取决于基准线选得全不全。）
 - **桥超时自愈**：`request` 超时不再只 reject，而是杀掉子进程、把在途请求全按 `BRIDGE_RESET` 拒掉，下一请求自动起新桥，避免一次卡死拖死整条通道。
 - **重复 op 收口**：`hole / pattern / fillet / chamfer / shell` 五个 op 从 core 摘除注册，对外统一走 `sw_feat_*`（feature 包），core op 17→12。
 
@@ -97,7 +112,7 @@ dsh-sw-forge/                 工程根
 │  └─ SW2024-API-MAP.md       命名规律、能力分域、曲面专节
 ├─ scripts/                   dump-sw-api.ps1 / check-syntax.mjs
 └─ packages/
-   ├─ core/                   dsh-sw-forge           14 工具
+   ├─ core/                   dsh-sw-forge           18 工具
    ├─ feature/                dsh-sw-forge-feature    7 工具
    ├─ surface/                dsh-sw-forge-surface    6 工具
    ├─ mesh/                   dsh-sw-forge-mesh       3 工具（+1 封存）
@@ -113,11 +128,11 @@ lessons/                      API 地基构建与链路冒烟复盘
 | --- | --- | --- | --- |
 | 草图 / 拉伸 / 切除 | ✅ | ✅ | ✅ core |
 | 圆角 / 倒角 / 抽壳 / 阵列 | ✅ | ✅ | ✅ feature |
-| 草图尺寸标注 | ❌ | ❌ | ✅ core（1 个基准尺寸，第二方向手工） |
+| 草图尺寸标注 | ❌ | ❌ | ✅ core（可按草图名指定，两个方向常能一次标出，缺的需界面补） |
 | 曲面 | ❌ | ❌ | ✅ surface |
 | 网格 / STL 逆向 | ❌ | ❌ | ✅ mesh |
 | 参数 / 配置 / 方程式 | ❌ | ❌ | ✅ param |
-| 装配 / 干涉 / BOM | ❌ | ✅ | 暂不做 |
+| 装配 / 干涉 / BOM | ❌ | ✅ | ✅ core（组件账/干涉/BOM；无 mate，精确摆位需回 SW） |
 | GB 图框 / 三视图 | ✅ | ❌ | ❌ |
 | 关文档回收内存 | ❌ | ✅ | ✅ core |
 

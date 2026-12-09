@@ -6,7 +6,7 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { readdirSync, statSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { extname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -23,6 +23,40 @@ function walk(dir, out = []) {
   }
   return out
 }
+
+// 版本一致性：五包 version、子包 peerDependencies、桥 VERSION 必须是同一个值
+const PKG_NAMES = ['core', 'feature', 'surface', 'mesh', 'param']
+const coreJson = JSON.parse(readFileSync(join(PACKAGES, 'core', 'package.json'), 'utf8'))
+const VERSION = coreJson.version
+let vfail = 0
+
+console.log(`版本一致性：基准 ${coreJson.name} ${VERSION}`)
+
+for (const name of PKG_NAMES) {
+  const pkg = JSON.parse(readFileSync(join(PACKAGES, name, 'package.json'), 'utf8'))
+  if (pkg.version !== VERSION) {
+    vfail += 1
+    console.log(`  FAIL ${pkg.name} version ${pkg.version} != ${VERSION}`)
+  }
+  const peer = pkg.peerDependencies?.[coreJson.name]
+  if (peer && peer !== `^${VERSION}`) {
+    vfail += 1
+    console.log(`  FAIL ${pkg.name} peerDependencies ${coreJson.name}@${peer} != ^${VERSION}`)
+  }
+}
+
+const bridge = readFileSync(join(PACKAGES, 'core', 'py', 'forge_server.py'), 'utf8').match(/^VERSION = "([^"]+)"/m)
+if (!bridge) {
+  vfail += 1
+  console.log('  FAIL forge_server.py 未找到 VERSION')
+} else if (bridge[1] !== VERSION) {
+  vfail += 1
+  console.log(`  FAIL 桥 VERSION ${bridge[1]} != ${VERSION}`)
+} else {
+  console.log(`  ok   桥 VERSION ${bridge[1]}`)
+}
+
+if (vfail === 0) console.log('  五包与桥同版本')
 
 let fail = 0
 let total = 0
@@ -49,4 +83,4 @@ for (const file of walk(PACKAGES)) {
 }
 
 console.log(`\n${total - fail}/${total} 通过`)
-process.exit(fail === 0 ? 0 : 1)
+process.exit(fail === 0 && vfail === 0 ? 0 : 1)

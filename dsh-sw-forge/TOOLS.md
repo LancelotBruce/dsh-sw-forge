@@ -1,8 +1,12 @@
 # 工具一览与未竟目标
 
-2026-12-09 · dsh-sw-forge 五包 39 个工具（**五包统一 0.1.4**（GitHub 发版统一口径）；装配/干涉/BOM/参数扫描为 2026-12-09 新增） · 真机 SW2024 验收结论
+2026-12-10 · dsh-sw-forge 五包 **39 个注册工具**（core 18 / feature 7 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论
 
-> **版本口径（2026-12-10 发版统一）**：五包统一抬到 `0.1.4`——core 新增 `assembly`/`interference`/`bom`/`study` 四个 op（py 层 SW2024 实机验过，DSH 会话待验），feature/surface/mesh/param 对齐同号；根 `package.json` 补上 `packages/feature` 工作区、四个子包声明 `peerDependencies: dsh-sw-forge ^0.1.4`、`engines` 加 `os: win32`。
+> **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
+> `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
+> 文档级参数同时接受 camelCase 与 snake_case（`readOnly` / `read_only` 都行）；`param_equation` 已实测可用。
+
+> **版本口径（2026-12-10 发版统一）**：五包统一 `0.1.4`——core 新增 `assembly`/`interference`/`bom`/`study` 四个 op（已实机验收）；feature/surface/mesh/param 对齐同号；根 `package.json` 补上 `packages/feature` 工作区、四个子包声明 `peerDependencies: dsh-sw-forge ^0.1.4`、`engines` 加 `os: win32`。12-10 之后还有一批改动未抬号（`readOnly` 别名、`dimension.sketch`、`param_set` 包围盒回包、`feat_pick` 边明细），并入下一个未发布版本。
 >
 > **计数口径（2026-12-09 核）**：对外注册工具 **39 个**（core 18 / feature 7 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **40 个**（core 18 含 `journal`/`journal_mark`、feature 7、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 40。
 
@@ -28,7 +32,7 @@
 | `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线（build 的草图/拉伸逐条展开）、`view=summary` 分段汇总（几步/体积/存哪/关了没/内存） |
 | `sw_forge_log_mark` | 往流水账里插一条人工标记（"开始做杯子"），不动模型 |
 | `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
-| `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读。**实测 120×80 矩形两个方向都出（`D1@草图1=120`、`D2@草图1=80`）**，旧结论"一次只出 1 个"在窄长比接近的矩形上不成立，但别默认次次两个方向都有（见 docs §5 #12） |
+| `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读；`sketch="草图2"` 指定标注哪张草图（留空取第一张）。**实测 120×80 矩形两个方向都出（`D1@草图1=120`、`D2@草图1=80`）**，但别默认次次两个方向都有（见 docs §5 #12） |
 | `sw_forge_assembly` | 装配组件账：`list` 列组件（名称/路径/配置/固定/压缩）、`insert` 插零件或子装配（x/y/z 是期望 mm，**SW 会自己对齐，实际位置看返回的 `atMm`**）、`fix`/`float` 固定/浮动。**本版无 mate**：精确摆位要先在 SolidWorks 里配合好 |
 | `sw_forge_interference` | 装配干涉检查：重叠组件对 + 重叠体积 mm³，`verdict` 直接给"无干涉/有 N 处"。体积随摆位变，不能反推零件尺寸 |
 | `sw_forge_bom` | 物料明细：按"文件+配置"聚合数量，压缩件不计；`itemCount` 是条目数、`instanceCount` 是件数 |
@@ -59,7 +63,7 @@
 
 | 工具 | 能干什么 |
 | --- | --- |
-| `sw_feat_pick` | 选面（法向/最近点）或选边（射线 SelectByRay）。**选边不可靠**：射线会命中全模型的平行边，`radius` 压不住；圆角/倒角请改走 `sw_forge_build` 的 `edges_at` 给精确边中点 |
+| `sw_feat_pick` | 选面（法向/最近点）或选边（射线 `SelectByRay`，一次一条射线，回包 `edges` 给每条命中边的中点 `mid_mm` 与长度 `len_mm`）。**2026-12-10 已修**：旧实现逐边打同一条射线、把 True 累加，结果等于文档边数（92），看起来像乱选；现在计数跟几何走，对着边中点打射线实测 72 发 72 中、每条恰好 1 条。射线只认边，不打穿面 |
 | `sw_feat_fillet` | 圆角，Options=2（SW2024 实测必填） |
 | `sw_feat_chamfer` | 倒角，ChamferType=1（SW2024 实测必填） |
 | `sw_feat_shell` | 抽壳，IModelDoc2.InsertFeatureShell |
@@ -67,26 +71,30 @@
 | `sw_feat_hole` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
 | `sw_feat_edit` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
 
-### param — `dsh-sw-forge-param`（5 个，语法待对齐一项）
+### param — `dsh-sw-forge-param`（5 个，全部可用）
 
 | 工具 | 能干什么 |
 | --- | --- |
 | `sw_param_list` | 列出全部尺寸名：特征级走 `GetFirstDisplayDimension` 链，草图特征再补 `D1..Dn@{草图名}` 探测（`source: feature/sketch`）。改外形长宽前先看这里有没有草图尺寸 |
 | `sw_param_check` | 校验尺寸 |
-| `sw_param_set` | 改尺寸值（只认 `sw_param_list` 里出现的名字） |
+| `sw_param_set` | 改尺寸值（只认 `sw_param_list` 里出现的名字）；回包带 `boxBeforeMm`/`boxAfterMm`，直接看几何动没动 |
 | `sw_param_config` | 配置管理 |
-| `sw_param_equation` | 方程式（Add2 语法待对齐） |
+| `sw_param_equation` | 方程式：`list` / `add` / `delete`。实测可用，`Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 ≥0 即成功，重建后从动尺寸会跟着走 |
 
 > **改外形尺寸的固定两步**：草图是坐标直画的，默认**没有驱动尺寸**，所以 `sw_param_set` 改不动 120/130 这类轮廓尺寸。正确顺序是
 > `sw_forge_dimension`（AutoDimension2 基准线法，生成 `D1@草图1`）→ 从 `created` 拿真名 → `sw_param_set` 改值 → 重建。
 > 实测常能一次标出两个方向（D1 长、D2 宽），但没有保证，缺的方向仍需界面手工补（docs §5 #12）。
-> 另一条同样要紧：草图若有对称/中点约束，改尺寸才会两边一起长；坐标直画的矩形只会朝一边推。
+> 多草图零件（主体 + 法兰）要给每张草图分别标：`sketch` 参数指定名字，否则永远只标到第一张。
+> 另一条同样要紧：改尺寸后想两边一起长，光有对称约束不够，得让**每张**相关草图都参数化并用方程式联动
+> （仪表盒底壳的实测：只加对称 → 140，只加方程 → 150，见 docs 补记 2026-12-10）。
 
 ---
 
 ## 验收状态
 
-- **29 个可用**（core 12 + surface 6 + mesh 3 + feature 6 + param 2 待对齐），`mesh_to_surface` 封存（版本边界明确，非待修），`feat_edit` 受限（写入不持久，不算可用）
+- **39 个注册，38 个可用**：`feat_edit` 受限（后期绑定 COM 下写入不持久），`mesh_to_surface` 封存未注册；`sketch_face` 已注册、只差一次会话内验收
+- 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
+- 仪表盒底壳验收 5/6 已通：模型加了 `草图1`(120×80)/`草图2`(130×90) 两组尺寸 + `"D1@草图2" = "D1@草图1" + 10`，改 120→140 后包围盒 **150×90×45**、重建零错误
 - feature 0.4.0 真机（2026-12-08）：6 个工具逐个过；测试板 100×80×10，圆角 R5→79082.41736886602 mm³、倒角 W2→79650.66666666669 mm³、2 mm 抽壳→21616.10543605146 mm³、圆周 4 份/线性 3 份阵列成功、4×Ø8 贯通孔成功
 - L0→L5 五级全过：新建闭环 60×40×8 板体积 19200 mm³ 回读自洽，STEP/BMP/PDF 生成，装配层级与 94 特征可读
 - 生命周期闭环（0.3.0 新增）：40×30×10 板体积 12000 mm³ → save 67846 bytes → close
@@ -104,18 +112,16 @@
 
 1. **守卫真机拦截验收**——"连续 new 十次总数不超过 2"、"连续 open 三十个第 26 个被拒"两条完整验收需要干净会话；`_reclaim` 自动回收在触线时的实际行为也待真机确认
 2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
-3. **`param_equation` 语法对齐**——Add2 拒绝带引号/不带引号的方程式
+3. ~~**`param_equation` 语法对齐**~~——2026-12-10 实测 `Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 1、`EvaluateAll` 后从动尺寸跟着改，已可用；重复添加同一式子会被拒（-1），属预期
 4. **截图路径写死** `D:\DSH-MODELING\work\shots\`——改成配置项
 5. **feature 0.4.1**：`sw_feat_hole` 支持实体面草图；`sw_feat_edit` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
 6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
 7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
-8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 抬到 0.2.0，已于 0.1.3 统一收口，不再单列过程号
+8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 曾抬到 0.2.0，0.1.3 统一收口、0.1.4 再统一一次；以后只在发版时统一抬号，平时改动并进"未发布"段
 9. **`close` 的落盘口径**——默认先存再关（0.3.0 已定）；未命名件的自动落盘位置走
    `saveAs` / `outDir` / `SW_FORGE_OUT_DIR` / 默认 `D:\DSH-MODELING\work\out`，回收走
    `SW_FORGE_RECLAIM_DIR`。要不要改成可配置进 profile 设置，待定
-10. **JS 侧改动待生效**——`sw_forge_close`（含先存后关）、`sw_forge_view`（四视角看板）、
-    `sw_forge_log` / `sw_forge_log_mark`（录制回放）都已进源码，但需重启 DSH 才进工具目录；
-    Python 侧已实测可用。`sw_forge_view` 与两个 log 工具只差"真实会话里跑一遍"
+10. ~~**JS 侧改动待生效**~~——2026-12-10 已随两次重启加载（DSH host 01:15 起）；本版 JS 改动（description 统一、`sketch` 参数、snake 别名）仍需下次重启进工具目录
 11. **录制文件不会自己清**——`D:\DSH-MODELING\work\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
     要不要按天数/总量清理，等实际攒出几十个 run 再定
 

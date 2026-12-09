@@ -2,40 +2,47 @@
 
 SolidWorks 插件，给 DeepSeek Harness 用。**系列里的核心包**。
 
-四个包共用一条 Python 通道、一个 SolidWorks 实例：
+五个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-dsh-sw-forge            文档与 IO     13 个工具   ← 本包，通道归它管
-dsh-sw-forge-surface    曲面           6 个工具
-dsh-sw-forge-mesh       网格与逆向     4 个工具
-dsh-sw-forge-param      参数与配置     5 个工具
+dsh-sw-forge            文档 / 建模 / 检查 / 装配   18 个工具   ← 本包，通道归它管
+dsh-sw-forge-feature    圆角 / 倒角 / 抽壳 / 阵列     7 个工具
+dsh-sw-forge-surface    曲面                        6 个工具
+dsh-sw-forge-mesh       网格与逆向                   3 个工具（+1 封存）
+dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具
 ```
 
-**本包必须先装。** 它起 Python 进程、持有唯一的桥；另外三个包只发 op 名进来，不自起进程——
+**本包必须先装。** 它起 Python 进程、持有唯一的桥；另外四个包只发 op 名进来，不自起进程——
 因为"当前选中了什么面、什么边"在 SolidWorks 里是全局状态，多进程互踩会让圆角加到错的边上。
 
-0.1.0 做的是**基础闭环**：从新建一个零件，到画出几何、核对尺寸、落盘、导出、截图。
+0.1.0 做的是**基础闭环**：从新建一个零件，到画出几何、核对尺寸、落盘、导出、截图。0.1.4 起再加上参数化（改尺寸/方程式联动）、装配、干涉与 BOM。
 
-![status](https://img.shields.io/badge/version-0.1.3-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
+![status](https://img.shields.io/badge/version-0.1.4-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
 
 ---
 
-## 十二个工具
+## 十八个工具
 
 | 工具 | 用途 |
 | --- | --- |
 | `sw_forge_status` | 桥、SolidWorks、当前文档与**已开文档清单**、SW 占用的内存，开工前必查 |
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
-| `sw_forge_open` | 打开已有文件，默认只读；`lightweight: true` 装配子件轻化载入 |
+| `sw_forge_open` | 打开已有文件，默认只读（`readOnly` / `read_only` 都认）；打开即激活 |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用最多 60 步 |
 | `sw_forge_inspect` | 体积、面积、重心、包围盒、特征树 |
-| `sw_forge_save` | 原地保存，或给路径另存 |
+| `sw_forge_save` | 原地保存，或给路径另存；只读文档直接回 `READ_ONLY_DOC`，不卡桥 |
 | `sw_forge_close` | **先保存再关，回收内存**：只关本桥动过的，`all` / `untitled` / `save` / `force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF，只写目标文件 |
 | `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注 |
-| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线 / `view=summary` 分段汇总（几步、体积、存哪、关了没） |
+| `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线 / `view=summary` 分段汇总 |
 | `sw_forge_log_mark` | 往流水账里插一条人工标记，不动模型 |
 | `sw_gate_census` | 只读清点：文档总数、空壳、未保存、按类型分布、本桥建的、内存、最近 op 耗时 |
+| `sw_forge_dimension` | 自动打草图尺寸（AutoDimension2 基准线法），`sketch` 指定草图，失败回落只读核对 |
+| `sw_forge_sketch_face` | 在实体面上建草图（已注册，待一次会话验收） |
+| `sw_forge_assembly` | 装配：插零件/子装配、固定浮动、组件账 |
+| `sw_forge_interference` | 干涉检测：重叠组件对与重叠体积 |
+| `sw_forge_bom` | BOM：按文件+配置聚合，数量与质量 |
+| `sw_forge_study` | 参数扫描：改尺寸→重建→读体积，≤50 变体，结束恢复原值 |
 
 **一个零件的完整流程是 `new → build → inspect → save → close`。** 不 close 就一直占着内存，
 一个零件约 1.6 GB。
