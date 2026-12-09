@@ -2051,7 +2051,7 @@ def pattern(doc, feature, kind="linear", count=2, spacing_mm=10.0, angle_deg=0.0
                 False, False, False, False, False,
                 bool(geometry_pattern), False, False)
     else:
-        args = (int(count), float(angle_deg) * MM,
+        args = (int(count), float(total_angle) * MM,
                 0.0, 0.0, 0.0,
                 False, False, False, False, False,
                 bool(geometry_pattern), False, False, False, False)
@@ -2062,16 +2062,20 @@ def pattern(doc, feature, kind="linear", count=2, spacing_mm=10.0, angle_deg=0.0
     if created is None:
         raise SwError(f"COM_NULL：{method} 没生成阵列")
     try:
-        total = int(_value(created, "GetInstancesCount"))
+        instances = int(_value(created, "GetInstancesCount"))
     except Exception:  # noqa: BLE001
-        total = int(count)
+        # 取不到实测就明确报"未校验"，绝不拿请求值冒充（齿轮阵列事故的教训）。
+        instances = None
     return {
         "op": "pattern",
         "name": str(_value(created, "Name")),
         "method": method,
         "feature": feature,
         "kind": kind,
-        "count": total,
+        "count": int(count),
+        "totalAngleDeg": total_angle if kind == "circular" else None,
+        "instances": instances,
+        "instancesVerified": instances is not None,
     }
 
 

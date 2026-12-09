@@ -190,7 +190,11 @@ export function makeFeatureTools({ call }) {
         count: { type: 'number', description: '份数（整数）' },
         spacing_mm: {
           type: 'number',
-          description: '线性：间距（毫米）；圆周：角度（度，等间距时为总角度）',
+          description: '线性：间距（毫米）；圆周：每份角度（度）。齿轮这类"40 份 9°"直接传 9。',
+        },
+        total_angle_deg: {
+          type: 'number',
+          description: '圆周：总角度（度）。给了它就不看 spacing_mm（齿轮整圈传 360）。',
         },
         equal_spacing: {
           type: 'boolean',
@@ -215,7 +219,13 @@ export function makeFeatureTools({ call }) {
         if (d.op === 'pattern_linear') {
           return { text: `线性阵列已做：${d.count} 份，间距 ${d.spacing_mm} mm；${d.message}` }
         }
-        return { text: `圆周阵列已做：${d.count} 份，角度 ${d.angle_deg}°（轴 ${d.axis || 'Z'}）；${d.message}` }
+        const total = d.totalAngleDeg
+        const per = d.angle_deg
+        return {
+          text:
+            `圆周阵列已做：${d.count} 份，每份 ${per}°，总角度 ${total}°（轴 ${d.axis || 'Z'}）；` +
+            `份数未实测（GetInstancesCount 本机不可用），必须用体积增量或包围盒复核；${d.message}`,
+        }
       } catch (error) {
         return failure(error)
       }

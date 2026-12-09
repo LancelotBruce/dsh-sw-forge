@@ -482,8 +482,20 @@ def feat_pattern(args):
 
     if kind == "circular":
         count = int(_need(args, "count"))
-        angle_deg = float(_need(args, "spacing_mm"))  # 这里复用 spacing_mm 作为角度
         equal_spacing = bool(args.get("equal_spacing", True))
+        # 2026-12-09 修（齿轮阵列静默失败）：FeatureCircularPattern4 的 Angle 参数是
+        # **总角度**，不是每份角度。40 份传 9° 会让 40 个实例全挤在 9° 扇形里，
+        # 而 SW 认为这合法（rebuild 无错、特征树无错），只在体积上露馅。
+        # 现在口径分开：
+        #   total_angle_deg 给了 → 按总角度原样用；
+        #   没给 → spacing_mm 当"每份角度"，总角度 = 每份 × count；
+        #   equal_spacing=false（不等分）→ 传的就是每份角度，不再乘。
+        if args.get("total_angle_deg") is not None:
+            total_angle = float(args["total_angle_deg"])
+            angle_deg = total_angle / float(count)
+        else:
+            angle_deg = float(_need(args, "spacing_mm"))  # 复用 spacing_mm 作为每份角度
+            total_angle = angle_deg * float(count)
         flip = bool(args.get("flip", False))
         geometry_pattern = bool(args.get("geometry_pattern", False))
         axis_name = args.get("axis") or ""
@@ -516,9 +528,10 @@ def feat_pattern(args):
         if not axis_sel:
             raise sw_com.SwError("PATTERN_FAILED：选不中参考轴 %s" % axis_name)
 
-        # FeatureCircularPattern4(7 参) —— 本机验证可用
+        # FeatureCircularPattern4(7 参) —— 本机验证可用；Angle 传总角度（等分时）
+        pass_angle = angle_deg if not equal_spacing else total_angle
         result = fm.FeatureCircularPattern4(
-            count, math.radians(angle_deg), flip, "",
+            count, math.radians(pass_angle), flip, "",
             geometry_pattern, equal_spacing, False,
         )
         if result is None:
@@ -532,10 +545,18 @@ def feat_pattern(args):
             "op": "pattern_circular",
             "count": count,
             "angle_deg": angle_deg,
+            "totalAngleDeg": total_angle,
+            "anglePassedDeg": pass_angle,
             "axis": axis_name,
             "axis_created": bool(axis_created),
-            "message": "圆周阵列 %d 份，角度 %s°（轴 %s%s）" % (
-                count, angle_deg, axis_name, "，自动创建" if axis_created else ""),
+            # 份数读不到实测值（GetInstancesCount 在本机 late-binding 下抛错），
+            # 不再拿请求值冒充实测值：显式声明"未校验"。
+            "instances": None,
+            "instancesVerified": False,
+            "message": "圆周阵列 %d 份，每份 %s°，总角度 %s°（轴 %s%s）；"
+                       "份数未实测，请用体积/包围盒复核" % (
+                           count, round(angle_deg, 4), round(total_angle, 4), axis_name,
+                           "，自动创建" if axis_created else ""),
         }
 
     raise sw_com.SwError("BAD_REQUEST：kind 必须是 linear 或 circular，收到 %s" % kind)

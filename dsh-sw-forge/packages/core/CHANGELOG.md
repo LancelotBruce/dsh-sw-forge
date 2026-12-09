@@ -20,6 +20,10 @@ dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸�
 - **`sw_forge_view` 整条回包失败**：`inspect.js` 直接读 `ctx.attachments`，而 `index.js` 只 inject 了 `tools` / `systemPrompt`，框架代理抛 `cannot get property "attachments" without inject`——图片已落盘，回包却只剩这条错误。已补 `attachments` 注入 + `resolveAttachments()` 容错探测，取不到服务就退回"只回路径"，不再打挂整条工具。
 - **`sw_forge_close({})` 空转**：默认姿势是"只关未落盘"，`save` 之后文档有了 path 就被跳过，`close({})` 回"没有需要关的文档"——刚存完想释放内存却关不掉。默认改为"关本桥建的全部（含已保存）"，`untitled:true` 保留旧保守姿势。
 
+- **`sw_feat_pattern(circular)` 把"每份角度"当"总角度"传（静默失败，2026-12-09 齿轮汇报）**：`FeatureCircularPattern4` 第 2 参 Angle 是**总角度**，旧实现直接塞 `spacing_mm`，齿轮 40 份传 9° 就只把 40 份挤进 9° 扇形里，工具却照样回报"40 份、9°"成功。修法：`spacing_mm` 语义定为**每份角度**，`total_angle = 每份 × count`，另开 `total_angle_deg` 直接给总角度；`equal_spacing=false` 才按每份角度原样传（非等距时 SW 收的是间距）。回包补 `totalAngleDeg` / `anglePassedDeg` / `instances:null` / `instancesVerified:false`，message 改成"每份 X°、总角度 Y°…份数未实测，请用体积/包围盒复核"——`GetInstancesCount` 一族 getter 在本机晚绑定下全部抛 `<unknown>.X`，没法自证。core `sw_com.pattern()` 的同类隐患一起修（2054 行改用总角度、兜底不再回显请求值），该 op 已从 `ops_doc` 摘注册，属预防。
+- **齿廓姿态会让 `FeatureExtrusion3` 静默返回空（2026-12-09 实测，写进测试脚本注释）**：同一条 m4/z40 的 23 点渐开线闭轮廓，落在 0° / 45° 这类"角点对齐"姿态、或齿根只跟 Ø150 盘边相切 1 mm 时，SW 直接回 `COM_NULL`（不报错、不生成特征）；把它转到 −15.5°、并把齿根圈收到 r=70 与盘实体真交集后才正常。判据：单齿净增 1040.185 mm³、40 份总 395036.57 mm³、bbox 169×169×20。
+- **实机复验（齿轮 m=4 z=40 pa=20°，2026-12-09 22:0x）**：盘 V=353429.1735（理论 π·75²·20 逐位一致）；4 份×90° 增量恰 3×1040.185、四向分布；40 份×9° 增量恰 39×1040.185、`阵列(圆周)1` 在特征树、成品 `E:\Document\CAD\渐开线直齿轮-m4-z40.SLDPRT`。
+
 ### 口径
 
 - **op 计数**：桥合并五包共 **36 个 op**（core 14，含 `journal`/`journal_mark`；feature 7、surface 6、mesh 4、param 5），对外注册工具 **35 个**（`mesh_to_surface` 封存未注册）。"core 12" 只是 `ops_doc.py` 的业务 op 数，不是桥总数。
