@@ -2,7 +2,7 @@
  * dsh-sw-forge-feature —— 特征（选择层 + 圆角 / 倒角 / 抽壳 / 阵列 / 孔 / 特征编辑）。
  *
  * 七个工具：sw_feat_pick / sw_feat_fillet / sw_feat_chamfer / sw_feat_shell /
- * sw_feat_pattern / sw_feat_hole / sw_feat_edit。
+ * sw_feat_pattern / sw_feat_hole_wizard / sw_feat_edit_feature。
  * Python 那半边在 py/ops_feature.py，由核心包的 forge_server 加载。
  *
  * 依赖：dsh-sw-forge 核心包必须先装并启用——它起 Python 进程、按住那条通道。
@@ -27,7 +27,7 @@ export const Config = z.object({
 
 const GUIDE = [
   'SOLIDWORKS 选择与特征（sw_feat_*）。',
-  '工具功能：sw_feat_pick 选面或选边；sw_feat_fillet 加圆角；sw_feat_chamfer 加倒角；sw_feat_shell 抽壳；sw_feat_pattern 线性或圆周阵列；sw_feat_hole 打圆孔；sw_feat_edit 改圆角半径或倒角宽度。',
+  '工具功能：sw_feat_pick 选面或选边；sw_feat_fillet 加圆角；sw_feat_chamfer 加倒角；sw_feat_shell 抽壳；sw_feat_pattern 线性或圆周阵列；sw_feat_hole_wizard 打圆孔；sw_feat_edit_feature 改圆角半径或倒角宽度。',
 ].join('\n')
 
 /**

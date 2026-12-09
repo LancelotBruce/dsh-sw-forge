@@ -188,7 +188,7 @@ def _report(doc, feat, note=""):
 
 def _fail_feature(feat, what, detail):
     if feat is None:
-        raise sw_com.SwError("FEATURE_FAILED：%s 没生成（%s）。多半是选择集不对，先用 sw_forge_inspect 看特征树" % (what, detail))
+        raise sw_com.SwError("FEATURE_FAILED：%s 没生成（%s）。多半是选择集不对，先用 sw_forge_mass_properties 看特征树" % (what, detail))
     return feat
 
 
@@ -209,7 +209,7 @@ def surf_revolve(args):
     ok, used = _select_first(ext, sketch, ["SKETCH"], 4, doc=doc)
     if not ok:
         raise sw_com.SwError(
-            "SELECT_FAILED：选不中草图 %s。特征树里的确切名字要用 sw_forge_inspect 查，别凭记忆"
+            "SELECT_FAILED：选不中草图 %s。特征树里的确切名字要用 sw_forge_mass_properties 查，别凭记忆"
             % sketch
         )
 

@@ -24,7 +24,7 @@
 | `sw_forge_new` | 新建零件/装配/工程图（带文档预算守卫） |
 | `sw_forge_open` | 打开已有文件，默认只读；打开后显式激活文档（`activated` 字段） |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用多步；失败自动回滚 |
-| `sw_forge_inspect` | 体积、面积、重心、包围盒、特征树 |
+| `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树 |
 | `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制） |
 | `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF 导出 |
@@ -34,9 +34,9 @@
 | `sw_gate_census` | 只读清点：文档总数、空壳清单、本桥建的、内存、最近 op 耗时 |
 | `sw_forge_dimension` | 草图尺寸：AutoDimension2 基准线法自动标基准尺寸（`created` 返回新尺寸名/值），再回读已有尺寸 + 算段长/X·Y 净间隙，可选 `expect_mm` 判定；`annotate=false` 纯只读；`sketch="草图2"` 指定标注哪张草图（留空取第一张）。**实测 120×80 矩形两个方向都出（`D1@草图1=120`、`D2@草图1=80`）**，但别默认次次两个方向都有（见 docs §5 #12） |
 | `sw_forge_assembly` | 装配组件账：`list` 列组件（名称/路径/配置/固定/压缩）、`insert` 插零件或子装配（x/y/z 是期望 mm，**SW 会自己对齐，实际位置看返回的 `atMm`**）、`fix`/`float` 固定/浮动。**本版无 mate**：精确摆位要先在 SolidWorks 里配合好 |
-| `sw_forge_interference` | 装配干涉检查：重叠组件对 + 重叠体积 mm³，`verdict` 直接给"无干涉/有 N 处"。体积随摆位变，不能反推零件尺寸 |
-| `sw_forge_bom` | 物料明细：按"文件+配置"聚合数量，压缩件不计；`itemCount` 是条目数、`instanceCount` 是件数 |
-| `sw_forge_study` | 参数扫描：≤50 个尺寸变体逐个设值、重建、读体积/包围盒，结束恢复原值；**真机实测**板 100×100×20，t=10→100000、t=40→400000、恢复 200000 全对 |
+| `sw_forge_interference_detection` | 装配干涉检查：重叠组件对 + 重叠体积 mm³，`verdict` 直接给"无干涉/有 N 处"。体积随摆位变，不能反推零件尺寸 |
+| `sw_forge_bill_of_materials` | 物料明细：按"文件+配置"聚合数量，压缩件不计；`itemCount` 是条目数、`instanceCount` 是件数 |
+| `sw_forge_design_study` | 参数扫描：≤50 个尺寸变体逐个设值、重建、读体积/包围盒，结束恢复原值；**真机实测**板 100×100×20，t=10→100000、t=40→400000、恢复 200000 全对 |
 
 
 ### surface — `dsh-sw-forge-surface`（6 个，全过）
@@ -47,7 +47,7 @@
 | `sw_surf_sweep` | 轮廓沿路径扫出曲面（支持圆形轮廓） |
 | `sw_surf_loft` | 多轮廓放样（圆轮廓最稳） |
 | `sw_surf_fill` | 闭合边界补面 |
-| `sw_surf_stitch` | 缝合曲面，可缝成实体 |
+| `sw_surf_knit` | 缝合曲面，可缝成实体 |
 | `sw_surf_thicken` | 曲面加厚成实体 |
 
 ### mesh — `dsh-sw-forge-mesh`（4 个：3 过 + 1 封存，另有 1 项导入行为受限）
@@ -68,8 +68,8 @@
 | `sw_feat_chamfer` | 倒角，ChamferType=1（SW2024 实测必填） |
 | `sw_feat_shell` | 抽壳，IModelDoc2.InsertFeatureShell |
 | `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征 |
-| `sw_feat_hole` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
-| `sw_feat_edit` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
+| `sw_feat_hole_wizard` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
+| `sw_feat_edit_feature` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
 
 ### param — `dsh-sw-forge-param`（5 个，全部可用）
 
@@ -114,7 +114,7 @@
 2. **草图步骤偶发阻塞**（未复现）——需要复现才能定位；`build` 的 stderr step 日志已就位
 3. ~~**`param_equation` 语法对齐**~~——2026-12-10 实测 `Add2(-1, '"D1@草图2" = "D1@草图1" + 10', True)` 返回 1、`EvaluateAll` 后从动尺寸跟着改，已可用；重复添加同一式子会被拒（-1），属预期
 4. **截图路径写死** `D:\DSH-MODELING\work\shots\`——改成配置项
-5. **feature 0.4.1**：`sw_feat_hole` 支持实体面草图；`sw_feat_edit` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
+5. **feature 0.4.1**：`sw_feat_hole_wizard` 支持实体面草图；`sw_feat_edit_feature` 需另找可写回的圆角/倒角参数 API（当前后期绑定 COM 下写入不持久）；`direction_name`/`axis` 参数实际被忽略，需明确是否移除或实现
 6. **放样垂直面矩形交互**——投影坐标与 loft 选择语义的交互未摸清，圆轮廓是绕开不是解决
 7. **边缘场景补测**——多配置文档、复杂选择集、大装配上下文
 8. **版本号纪律**——surface/mesh/param 三个包为对齐 Release 曾抬到 0.2.0，0.1.3 统一收口、0.1.4 再统一一次；以后只在发版时统一抬号，平时改动并进"未发布"段

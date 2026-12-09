@@ -1,4 +1,4 @@
-﻿# dsh-sw-forge-mesh
+# dsh-sw-forge-mesh
 
 SolidWorks 网格与逆向，给 DeepSeek Harness 用。系列里的第三包。
 
@@ -37,7 +37,7 @@ SolidWorks 网格与逆向，给 DeepSeek Harness 用。系列里的第三包。
 ```
 sw_mesh_import → sw_mesh_info（量基准）
               → sw_mesh_to_surface（拟合曲面，需 SW2022 及以下）
-              → sw_surf_stitch（缝合）
+              → sw_surf_knit（缝合）
               → sw_surf_thicken（加厚）
               → sw_mesh_compare（验收）
 ```

@@ -29,7 +29,7 @@ dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具
 | `sw_forge_new` | 新建零件（用 SW 默认模板，不覆盖任何文件） |
 | `sw_forge_open` | 打开已有文件，默认只读（`readOnly` / `read_only` 都认）；打开即激活 |
 | `sw_forge_build` | 草图 + 拉伸 + 切除，一次调用最多 60 步 |
-| `sw_forge_inspect` | 体积、面积、重心、包围盒、特征树 |
+| `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树 |
 | `sw_forge_save` | 原地保存，或给路径另存；只读文档直接回 `READ_ONLY_DOC`，不卡桥 |
 | `sw_forge_close` | **先保存再关，回收内存**：只关本桥动过的，`all` / `untitled` / `save` / `force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF，只写目标文件 |
@@ -40,9 +40,9 @@ dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具
 | `sw_forge_dimension` | 自动打草图尺寸（AutoDimension2 基准线法），`sketch` 指定草图，失败回落只读核对 |
 | `sw_forge_sketch_face` | 在实体面上建草图（已注册，待一次会话验收） |
 | `sw_forge_assembly` | 装配：插零件/子装配、固定浮动、组件账 |
-| `sw_forge_interference` | 干涉检测：重叠组件对与重叠体积 |
-| `sw_forge_bom` | BOM：按文件+配置聚合，数量与质量 |
-| `sw_forge_study` | 参数扫描：改尺寸→重建→读体积，≤50 变体，结束恢复原值 |
+| `sw_forge_interference_detection` | 干涉检测：重叠组件对与重叠体积 |
+| `sw_forge_bill_of_materials` | BOM：按文件+配置聚合，数量与质量 |
+| `sw_forge_design_study` | 参数扫描：改尺寸→重建→读体积，≤50 变体，结束恢复原值 |
 
 **一个零件的完整流程是 `new → build → inspect → save → close`。** 不 close 就一直占着内存，
 一个零件约 1.6 GB。
@@ -152,7 +152,7 @@ sw_forge_build({
 })
 
 // 4. 核对：体积该是 60×40×8 − π×5²×8 ≈ 18,571 mm³
-sw_forge_inspect()
+sw_forge_mass_properties()
 
 // 5. 落盘、导出、看一眼
 sw_forge_save({ "path": "D:\\DSH-MODELING\\assets\\示例板.sldprt" })

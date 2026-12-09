@@ -47,7 +47,7 @@ SolidWorks 单实例，"当前选中了哪个面、哪条边"是全局状态。�
 - Simulation：`cosworks.dll` 是纯 C++ 接口，需 `ISldWorks::LoadAddIn` 传 DLL 路径，不能靠 AddIn 自动加载
 - 只读文档跳过 `Save2`，否则模态框会卡死 SolidWorks 主线程（现在前置 `is_read_only` 守卫，直接回 `READ_ONLY_DOC`）
 - 草图步骤偶发阻塞（未复现，不加重试）
-- `sw_feat_edit` 在后期绑定 COM 下写入不持久，改参数走 `sw_param_set`
+- `sw_feat_edit_feature` 在后期绑定 COM 下写入不持久，改参数走 `sw_param_set`
 - 参数命名历史包袱：几何参数 snake_case、文档级参数 camelCase；两种写法都收（`readOnly` / `read_only`），新工具建议统一 snake_case
 
 ## 仓库

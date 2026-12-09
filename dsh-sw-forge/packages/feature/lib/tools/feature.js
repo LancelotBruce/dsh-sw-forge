@@ -224,7 +224,7 @@ export function makeFeatureTools({ call }) {
 
   // ------------------------------------------------------------- hole
   tools.push(defineTool({
-    name: 'sw_feat_hole',
+    name: 'sw_feat_hole_wizard',
     description: '在给定点打圆孔。',
     parameters: {
       type: 'object',
@@ -265,7 +265,7 @@ export function makeFeatureTools({ call }) {
 
   // ------------------------------------------------------------- edit
   tools.push(defineTool({
-    name: 'sw_feat_edit',
+    name: 'sw_feat_edit_feature',
     description: '改已有特征的圆角半径或倒角宽度。',
     parameters: {
       type: 'object',

@@ -1,4 +1,4 @@
-﻿# dsh-sw-forge-surface
+# dsh-sw-forge-surface
 
 SolidWorks 曲面，给 DeepSeek Harness 用。系列里的第二包。
 
@@ -10,7 +10,7 @@ SolidWorks 曲面，给 DeepSeek Harness 用。系列里的第二包。
 | `sw_surf_sweep` | 轮廓沿路径扫出曲面（支持圆形轮廓） |
 | `sw_surf_loft` | 多轮廓放样 |
 | `sw_surf_fill` | 闭合边界补面 |
-| `sw_surf_stitch` | 缝合，可缝成实体 |
+| `sw_surf_knit` | 缝合，可缝成实体 |
 | `sw_surf_thicken` | 曲面加厚成实体 |
 
 ---
@@ -40,11 +40,11 @@ npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\surface
 sw_surf_revolve({ "sketch": "Sketch2", "angle": 180 })
 
 // 面出来了，缝一下再给厚度
-sw_surf_stitch({ "formSolid": false })
+sw_surf_knit({ "formSolid": false })
 sw_surf_thicken({ "thickness": 2 })
 
 // 加厚后体积 ≈ 面积 × 厚度，核对一下
-sw_forge_inspect({})
+sw_forge_mass_properties({})
 ```
 
 角度传**度**。SW 的内部单位是弧度，转接在 Python 侧做掉了。

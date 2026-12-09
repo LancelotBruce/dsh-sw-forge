@@ -12,7 +12,7 @@ import { textOnly, withImage, failure, verifyBlock } from './common.js'
 
 export function makeInspectTool({ call }) {
   return defineTool({
-    name: 'sw_forge_inspect',
+    name: 'sw_forge_mass_properties',
     description: '读文档的体积、质量、包围盒和特征清单。',
     parameters: {
       type: 'object',

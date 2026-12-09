@@ -80,7 +80,7 @@ export function makeAssemblyTools({ call }) {
   })
 
   const interference = defineTool({
-    name: 'sw_forge_interference',
+    name: 'sw_forge_interference_detection',
     description: '检查装配体干涉并给出重叠体积。',
     parameters: {
       type: 'object',
@@ -113,7 +113,7 @@ export function makeAssemblyTools({ call }) {
   })
 
   const bom = defineTool({
-    name: 'sw_forge_bom',
+    name: 'sw_forge_bill_of_materials',
     description: '统计装配体物料明细。',
     parameters: {
       type: 'object',
@@ -142,7 +142,7 @@ export function makeAssemblyTools({ call }) {
   })
 
   const study = defineTool({
-    name: 'sw_forge_study',
+    name: 'sw_forge_design_study',
     description: '批量试算尺寸变体，输出体积、质量和包围盒。',
     parameters: {
       type: 'object',

@@ -26,7 +26,7 @@ export const Config = z.object({
 
 const GUIDE = [
   'SOLIDWORKS 曲面（sw_surf_*）。',
-  '工具功能：sw_surf_revolve 旋转曲面；sw_surf_sweep 扫描曲面；sw_surf_loft 放样曲面；sw_surf_fill 填充曲面；sw_surf_stitch 缝合曲面；sw_surf_thicken 曲面加厚成实体。',
+  '工具功能：sw_surf_revolve 旋转曲面；sw_surf_sweep 扫描曲面；sw_surf_loft 放样曲面；sw_surf_fill 填充曲面；sw_surf_knit 缝合曲面；sw_surf_thicken 曲面加厚成实体。',
 ].join('\n')
 
 /**

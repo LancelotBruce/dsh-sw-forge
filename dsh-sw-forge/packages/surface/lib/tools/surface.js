@@ -153,7 +153,7 @@ export function makeSurfaceTools({ call }) {
   }))
 
   tools.push(defineTool({
-    name: 'sw_surf_stitch',
+    name: 'sw_surf_knit',
     description: '把多张曲面缝合成一张或缝成实体。',
     parameters: {
       type: 'object',

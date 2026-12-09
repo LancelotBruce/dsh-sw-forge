@@ -12,19 +12,19 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 阵列 / 孔 / 特
 | `sw_feat_chamfer` | 倒角（width_mm × angle_deg），ChamferType=1（SW2024 实测必填） | ✅ 已验证 |
 | `sw_feat_shell` | 抽壳（thickness_mm × outward），IModelDoc2.InsertFeatureShell | ✅ 已验证 |
 | `sw_feat_pattern` | 线性 / 圆周阵列（方向/轴自动推导，`feature` 指定母特征） | ✅ 已验证 |
-| `sw_feat_hole` | 在 front 平面打圆孔（草图圆 + 切除，非标准件特征） | ✅ 已验证 |
-| `sw_feat_edit` | 编辑已有特征（radius / width）+ 重建 | ⚠️ 受限：本桥下写入不持久，见下 |
+| `sw_feat_hole_wizard` | 在 front 平面打圆孔（草图圆 + 切除，非标准件特征） | ✅ 已验证 |
+| `sw_feat_edit_feature` | 编辑已有特征（radius / width）+ 重建 | ⚠️ 受限：本桥下写入不持久，见下 |
 
 ## 使用顺序
 
 1. `sw_feat_pick` 选中面或边
 2. 调用对应的特征工具（fillet/chamfer/shell/pattern/hole）
-3. `sw_forge_inspect` 核对体积与特征树
+3. `sw_forge_mass_properties` 核对体积与特征树
 
 ## 约束与已知限制
 
 - 圆角 / 倒角 / 抽壳 / 阵列 / 孔 全依赖 "先选中再调用"：不先 pick，这些工具都会失败。
 - `sw_feat_pattern` 可选 `feature` 参数指定种子特征；线性方向取实体 +x 向直边，圆周轴取圆柱面自动建的基准轴；这两个参数当前被忽略，保留只为兼容。
-- `sw_feat_hole` 0.4.0 先只在 front 平面（z=0）上建草图 + 切除；实体面草图留到 0.4.1。
-- **`sw_feat_edit` 受限**：本机后期绑定 COM 下，圆角 `DefaultRadius` 读得到但写不进去（`ModifyDefinition` 即便返回 true 也不持久），倒角定义对象仅 `Type` 可读；不要把它当作可用的编辑工具，需要改参数请用 `sw_param_set` 或重建新特征。
+- `sw_feat_hole_wizard` 0.4.0 先只在 front 平面（z=0）上建草图 + 切除；实体面草图留到 0.4.1。
+- **`sw_feat_edit_feature` 受限**：本机后期绑定 COM 下，圆角 `DefaultRadius` 读得到但写不进去（`ModifyDefinition` 即便返回 true 也不持久），倒角定义对象仅 `Type` 可读；不要把它当作可用的编辑工具，需要改参数请用 `sw_param_set` 或重建新特征。
 - 单位一律 mm / 度。
