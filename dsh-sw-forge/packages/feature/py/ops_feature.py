@@ -219,13 +219,61 @@ def _find_feature(doc, name):
     return sw_com.find_feature(doc, name)
 
 
+def _ref_axis_names(doc):
+    """树里所有 RefAxis 的名字（按树序）。"""
+    try:
+        return [n for n, k, f in sw_com.tree_items(doc) if k == "RefAxis"]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _find_plane_by_name(doc, keywords):
+    """按名字（中/英）找基准面。keywords 需小写。"""
+    try:
+        items = sw_com.tree_items(doc)
+    except Exception:  # noqa: BLE001
+        return None
+    for n, k, f in items:
+        low = n.lower()
+        if any(w in low for w in keywords):
+            return f
+    return None
+
+
 def _ensure_ref_axis(doc):
     """造一根参考轴，供圆周阵列用。返回 (轴名或 "", 是否新建)。
 
-    本机 SW2024 实测：圆周阵列必须选中一根参考轴（mark=1）。没有显式轴名
-    时，从零件里第一个圆柱面（孔壁）用 InsertAxis2(True) 建一根 RefAxis——
-    配方来自 solidworks-automation-skill/scripts/sw_pattern.py 的真机回归。
+    2026-12-09 修（齿轮绕错轴，见 CHANGELOG）：旧实现插完轴后取 `axes[0]`，
+    即"树里第一根 RefAxis"——文档里只要残留过别的参考轴（上次试错留下的），
+    就会拿到**旧轴**；阵列 `ok:true`，齿却绕水平轴翻成"轮圈"。两处改法：
+      1. 只认本次新建的那根（before/after 名字差集），不再按树序取；
+      2. 优先建真正的 Z 轴：右视基准面 × 上视基准面 的交线（YZ ∩ XZ），
+         失败才退回"从第一个圆柱面造轴"。
     """
+    before = set(_ref_axis_names(doc))
+
+    # 1) 首选：右视 × 上视 = Z 轴（画盘/齿轮这类默认绕 Z 的件最稳）
+    p1 = _find_plane_by_name(doc, ("右视", "right"))
+    p2 = _find_plane_by_name(doc, ("上视", "top"))
+    if p1 is not None and p2 is not None:
+        _clear_selection(doc)
+        try:
+            ok1 = bool(p1.Select2(False, 0))
+            ok2 = bool(p2.Select2(True, 0)) if ok1 else False
+        except Exception:  # noqa: BLE001
+            ok1 = ok2 = False
+        if ok1 and ok2:
+            try:
+                made = bool(doc.InsertAxis2(True))
+            except Exception:  # noqa: BLE001
+                made = False
+            if made:
+                fresh = [n for n in _ref_axis_names(doc) if n not in before]
+                if fresh:
+                    _clear_selection(doc)
+                    return fresh[-1], True
+
+    # 2) 退回：从零件里第一个圆柱面（孔壁/外圆）用 InsertAxis2(True) 造轴
     bodies = sw_com._value(doc, "GetBodies2", 0, False) or []
     cyl_face = None
     for body in bodies:
@@ -249,11 +297,11 @@ def _ensure_ref_axis(doc):
             return "", False
     except Exception:  # noqa: BLE001
         return "", False
-    axes = [(n, f) for n, k, f in sw_com.tree_items(doc) if k == "RefAxis"]
-    if not axes:
-        return "", False
+    fresh = [n for n in _ref_axis_names(doc) if n not in before]
     _clear_selection(doc)
-    return axes[0][0], True
+    if not fresh:
+        return "", False
+    return fresh[-1], True
 
 
 # ------------------------------------------------------------ 操作：pick
