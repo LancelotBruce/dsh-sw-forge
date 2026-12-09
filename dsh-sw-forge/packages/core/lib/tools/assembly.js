@@ -19,7 +19,8 @@ export function makeAssemblyTools({ call }) {
     name: 'sw_forge_assembly',
     description:
       '装配体组件账。action=list 列组件（名称/路径/配置/固定/压缩）；action=insert 插入已有零件或子装配（path 必填，x/y/z 是 mm 的期望位置）；action=fix / float 固定或浮动组件（components 给名字，空=全部）。' +
-      '注意：insert 的坐标是"尽力而为"——SolidWorks 插入时会按自己的规则对齐，实际位置以返回的 atMm 为准，不要拿 requestedMm 当事实。精确摆位需要配合（mate），本版未提供。',
+      '注意：insert 的坐标是"尽力而为"——SolidWorks 插入时会按自己的规则对齐，实际位置以返回的 atMm 为准，不要拿 requestedMm 当事实。精确摆位需要配合（mate），本版未提供。' +
+      '目标零件若当前没在 SolidWorks 里打开，工具会自动静默载入再插入，插完关闭自己打开的那份，不留在你面前。',
     parameters: {
       type: 'object',
       additionalProperties: false,

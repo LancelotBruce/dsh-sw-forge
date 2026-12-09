@@ -39,10 +39,20 @@ python 层已在本机 SW2024 实机跑通；**DSH 会话内尚未验收**，装
   `(1,0,0,0)`；不是标准 4×4 行主序，按 12~15 取会永远是 0。
 - **`EditRebuild3` 是属性不是方法**：`doc.EditRebuild3()` 直接 TypeError，重建一律走 `sw_com.rebuild`。
 
+### 修复（2026-12-10：insert 必须先让 SW 载入目标文件）
+
+- **`AddComponent5` 对"磁盘上有、会话里没打开"的文件静默失败**：返回 None、一个组件都不插；
+  `AddComponent` 返回 False；`InsertComponents2` 在本机 `IModelDoc2` 上根本不存在（AttributeError）。
+  同一份 100×100×20 零件，未打开时 count=0，先 `OpenDoc6(Silent)` 再插则 count=1。
+  现 `insert` 前走 `_ensure_loaded`（遍历打开的文档比路径，缺则静默载入），插完把活动文档
+  拉回装配、关掉自己开的那份。**这条只有在"零件未打开"时才暴露**，所以 12-09 直连测试没撞上。
+- 连带修正：载入后 SW 的自动对齐变得可预测——两块 100×100×20 板按 x=0 / x=50 插入，
+  干涉体积正好 **100000 mm³**（= 50×100×20 的解析值），此前"摆位不可控、体积没法标定"的说法作废。
+
 ### 已知未修
 
-- `AssemblySmokeA/B` 的插入位置每次都不同（SW 按自己的规则对齐），**坐标参数实际不生效**；
-  精确摆位要等 mate，或先在 SW 里手动配合。
+- 插入的**绝对位置**仍由 SW 决定（请求 0 可能落在 `-50,-10,-50`，请求 50 落在 `0,-10,-50`）；
+  相对间距基本保住了，但精确摆位仍要等 mate，或先在 SW 里手动配合。
 - 干涉结果的 `components` 列表恒为空（`IInterference.GetComponents2` 在本机取不到），
   只能报体积，报不出"是哪两个零件"。
 
@@ -64,6 +74,13 @@ dimension 升级为可标注（AutoDimension2 基准线法，一次 1 个尺寸�
   的尺寸，created 里凭空多出 9 条 `@AssemblySmokeB.Part`。新增 `_own_dims()` 按 FullName
   后缀认领（`@<零件名>.Part`），`_activate_doc()` 在读之前把目标文档拉回前台。
 - `_display_dims` 与 `dimension` 都过一遍 `_own_dims`，回包里的尺寸清单只剩本文档的。
+- **`ActivateDoc3` 一直没生效**：签名是 `(String Name, Boolean, Int32, Int32&)`，旧代码按
+  `(doc, 0)` 传，静默 False。多文档并存时"open 后激活"等于空转，进/出草图一回来活动文档
+  就跳走。`_activate_doc()` 改为按标题激活 + 回读校验，`ops_doc.open` 也改走它。
+- **`sw_param_set` 加跨文档防线**：名字后缀 `@<零件名>.Part` 跟目标文档不符的直接拒写——
+  本次实机就误写了一次别的零件（AssemblySmokeA 的拉伸深度 45→140，未保存即丢弃）。
+- 实测（2026-12-09 23:47 直连）：`D1@草图1=120`、`D2@草图1=80` 两个方向都标得出来，
+  `param_set` 改 140 读回 140；改宽后 bbox 145×90×45（模型缺对称约束、法兰独立草图不跟）。
 
 ### 修复（DSH 八步自检暴露，2026-12-09 第二轮）
 

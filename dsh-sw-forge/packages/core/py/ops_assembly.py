@@ -189,7 +189,27 @@ def assembly(args):
         y = float(args.get("y") or 0.0) / MM
         z = float(args.get("z") or 0.0) / MM
         config = str(args.get("config") or "")
-        comp = _insert(doc, path, x, y, z, config)
+        # AddComponent5 只对"本次会话已加载过"的文件有效：文件在磁盘上但没被 SW
+        # 打开时，它静默返回 None、一个组件都不插；AddComponent 则返回 False。
+        # 2026-12-10 实测（同一份 100×100×20 零件：未打开→None/count 0；
+        # 先 open 再插→成功 count 1）。所以插入前先静默载入，插完把活动文档
+        # 拉回装配、关掉自己开的那份。
+        loaded, opened_now = _ensure_loaded(sw, path)
+        if loaded is None:
+            raise sw_com.SwError("OPEN_FAILED：SW 载入 %s 失败，无法插入" % path)
+        try:
+            comp = _insert(doc, path, x, y, z, config)
+        finally:
+            if opened_now:
+                try:
+                    sw_com.close_document(sw, loaded, discard=True)
+                except Exception:  # noqa: BLE001
+                    pass
+            # 插入会把活动文档切到刚载入的零件上，拉回装配再返回
+            try:
+                sw_com._activate_doc(doc)
+            except Exception:  # noqa: BLE001
+                pass
         if comp is None:
             raise sw_com.SwError("COM_ERROR：插入 %s 失败（AddComponent5 与 InsertComponents2 都没返回组件）" % path)
         # 刚插入的那个对象 GetPathName 可能是空的（对象还没完全绑定），
@@ -254,6 +274,32 @@ def assembly(args):
     raise sw_com.SwError(
         "BAD_REQUEST：action=%s 不认识（可选 list / insert / fix / float；配合 mate 暂未提供）" % action
     )
+
+
+def _ensure_loaded(sw, path):
+    """确保 path 已在 SW 会话里加载。返回 (doc 或 None, 是否由本次打开)。"""
+    low = path.lower()
+    for d in sw_com.open_documents(sw):
+        try:
+            if str(sw_com.doc_path(d) or "").lower() == low:
+                return d, False
+        except Exception:  # noqa: BLE001
+            continue
+    if low.endswith(".sldprt"):
+        doc_type = sw_com.SW_DOC_PART
+    elif low.endswith(".sldasm"):
+        doc_type = sw_com.SW_DOC_ASSEMBLY
+    else:
+        return None, False
+    errs = sw_com._byref_int(0)
+    warns = sw_com._byref_int(0)
+    try:
+        # 1 = swOpenDocOptions_Silent：不弹窗、不改当前活动文档的视觉焦点
+        doc = sw.OpenDoc6(path, doc_type, 1, "", errs, warns)
+    except Exception as exc:  # noqa: BLE001
+        log("OpenDoc6 载入 %s 失败：%s: %s" % (path, type(exc).__name__, exc))
+        return None, False
+    return doc, bool(doc is not None)
 
 
 def _insert(doc, path, x, y, z, config):
