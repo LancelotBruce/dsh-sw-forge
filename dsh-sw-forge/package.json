@@ -1,7 +1,7 @@
 {
   "name": "dsh-sw-forge-workspace",
   "private": true,
-  "version": "0.1.1",
+  "version": "0.1.3",
   "type": "module",
   "description": "dsh-sw-forge 系列：四个 SolidWorks 插件包，共用一条 COM 通道。仓库根，不发布。",
   "workspaces": [

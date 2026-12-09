@@ -13,15 +13,21 @@
   这类错误在单个视角里经常躲在背面。四个标准视角（ISO/前/俯/右）+ 体积与
   包围盒写在同一张图上，图里图外两套证据才对得上。
 
-取景为什么不靠 SW（这台机器上逐条实测，2026-12-07）：
+取景（这台机器上逐条实测，2026-12-09 修订）：
   · ShowNamedView2 的 Name 要给 "*Top" / "*Isometric" 这种官方名字；只传
     ViewId、名字留空时视角"差一步"，俯视图里还留着一点透视。
-  · ViewZoomtofit2 不可靠：返回成功、Scale2 几乎不动（1.5433 → 1.5656），
-    模型照样溢出画面右侧和底部。所以不调它，也不用 Scale2 做闭路。
-  · ViewZoomout / ViewZoomin 有效：6 次 Zoomout 把 Scale2 从 1.0 压到 0.335
-    （每档 ≈ 0.833，等于把画面视野放大约 1.2 倍），10 次 Zoomin 升到 2.07。
-    于是取景只用一个旋钮：**数拍子**。先量零件占画面多少，再按"每档占比重
-    × 0.833"算要退几档，退到位重抓一张，复量确认。
+  · ViewZoomtofit2 对 SaveBMP 出来的是有效的：四视角实测零件落在画面的
+    75%~79%，四周留着 SW 自己的白边。**但它的 Scale2 属性不跟着动**
+    （1.5433 → 1.5656），所以不能拿 Scale2 判断它有没有生效——要判就判图。
+    2026-12-07 曾经因为信了 Scale2 而放弃这个接口，是个误判。
+  · ViewZoomin 是**朝视口中心**放大的，零件本来不居中时每放大一档就往外
+    甩一段。右视图（零件最窄的投影，fill 最小、最需要放大）连放 8 档，
+    零件中心从 (446,314) 漂到 (35,206)，整块被推出画面；量出来的框落在
+    纯背景上，格子里于是一片空白——2026-12-09 修的"右视图全白"就是这么
+    来的。所以取景不能靠"数拍子"往回收。
+  · 现在的顺序：先切视角 → 一次 ViewZoomtofit2 → 量一次 → **只有零件
+    真贴边（被切了）才退一档复量**。缩放只往"退"的方向走，退是朝中心收，
+    不会再把零件甩出去。
   · 每次 ShowNamedView2 会把 Scale2 复位成 1.0，所以顺序必须是"先切视角、
     再取景"，不能反过来。
 
@@ -68,15 +74,15 @@ DEFAULT_SHOTS_DIR = r"D:\DSH-MODELING\work\shots"
 SWITCH_SETTLE_SEC = float(os.environ.get("SW_FORGE_VIEW_SETTLE", "0.35"))
 ZOOM_SETTLE_SEC = float(os.environ.get("SW_FORGE_ZOOM_SETTLE", "0.22"))
 
-# 取景目标：零件的暗线轮廓要占画面的这个比例。
-# 0.55 留了余量——暗线只量得到"画得出来的边"，曲面件的白面轮廓量不到，
-# 实际体积比这个数大一圈。宁小勿切：切掉半个件比件小一点更害事。
-FILL_TARGET = 0.55
-FILL_ACCEPT_LO = 0.40   # 落在这个区间就不再调
-FILL_ACCEPT_HI = 0.72
-ZOOM_STEP = 1.2         # 一档缩放等于视野的 1.2 倍
-MAX_ZOOM_STEPS = 8
-MAX_ROUNDS = 4          # 取景最多调四轮（贴边时每轮只退一档）
+# 取景验收线。有了 ViewZoomtofit2 之后 fill 不是调节量、只是一道门：
+# 四视角实测落在 0.75~0.79，低于 LO 只说明零件本身很细（裁完照样撑满格子），
+# 高于 HI 说明量到的框把画面装饰也算进去了。两个方向都只告警、不再缩放。
+FILL_ACCEPT_LO = 0.40
+FILL_ACCEPT_HI = 0.95
+
+# 贴边（零件被画面切掉）时最多退几档。退是朝视口中心收，不会把零件甩出去；
+# 三轮还退不开就按现状裁，并在 notes 里说清楚。
+MAX_ROUNDS = 3
 
 # 格子在整张看板里的高宽比（4:3，和 SW 默认图形区一致）
 CELL_ASPECT = 0.75
@@ -84,8 +90,10 @@ CELL_ASPECT = 0.75
 CELL_FILL = 0.94
 # 按轮廓裁剪时四周留的余量（按零件长边比例）
 CROP_PAD = 0.06
-# 抓图时按格子的多少倍先抓大图（裁剪时才不会糊）
-CAPTURE_ZOOM = 1.35
+# 抓图时按格子的多少倍先抓大图（裁剪时才不会糊）。
+# 取景固定成"一次 Zoomtofit 就拍"，不再靠反复缩放收敛，所以抓图分辨率
+# 直接决定最终清晰度：2.5 倍时零件在原件里约 800 像素，缩小后仍然锐利。
+CAPTURE_ZOOM = 2.5
 
 
 def shots_dir(hint: str = "") -> str:
@@ -361,56 +369,52 @@ def _touches_edge(box, w, h):
 
 
 def _framed_capture(doc, view: str, raw_path: str, w: int, h: int, notes: list):
-    """切视角 → 量轮廓 → 数拍子缩放 → 复量。返回 (fill, box)。
+    """切视角 → ViewZoomtofit2 → 量轮廓。返回 (fill, box)。
 
-    两类毛病分别治：
-      · 占比超出接受区间 → 按"一档 = 视野 1.2 倍"算该缩几拍；
-      · 轮廓贴到画面边缘（说明零件被切了）→ 无条件退一档再来。
-    最后不管收敛没收敛，都按量到的轮廓裁图，所以贴边这种事必须在这里消掉。
+    为什么不再"数拍子"缩放（2026-12-09 改）：
+      ViewZoomin 是朝**视口中心**放大的。零件在画面里只要不居中，每放大
+      一档就被往外甩一段；右视图零件最窄、最需要放大，连放 8 档后整块被
+      推出画面，量出来的框落在纯背景上，格子里一片空白。Zoomtofit 一步就
+      把零件摆进画面并留好边，不需要再猜该放几档。
+
+    唯一还要动的方向是"退"：零件贴着画面边缘会被切，退一档是朝中心收，
+    不会重演往外的漂移。退三轮还贴边就按现状裁并说明。
     """
     _switch_view(doc, view, notes)
+
+    try:
+        sw_com._value(doc, "ViewZoomtofit2")
+        time.sleep(ZOOM_SETTLE_SEC)
+    except Exception as exc:  # noqa: BLE001
+        notes.append("%s ViewZoomtofit2 失败（%s），按当前画面裁"
+                     % (view, type(exc).__name__))
 
     box = _measure(doc, raw_path, w, h, notes)
     if box is None:
         return 0.0, None
 
     for _round in range(MAX_ROUNDS):
-        fill = _fill_of(box, w, h)
-        touching = _touches_edge(box, w, h)
-
-        if touching:
-            # 贴边可能是"真被切了"，也可能只是 SW 把零件摆得不居中（缩放点不在
-            # 画面中心，实测如此）。两种情况都退一档再量：退得起就退，退到
-            # 第四轮还贴边就按现状裁——反正裁完会居中，切掉的才叫真损失。
-            steps, api = 1, "ViewZoomout"
-            if _round == MAX_ROUNDS - 1:
-                notes.append("%s 零件一直贴边，可能被画面切掉一点" % view)
-                return fill, box
-        elif fill > FILL_ACCEPT_HI:
-            steps = int(math.ceil(math.log(fill / FILL_TARGET) / math.log(ZOOM_STEP)))
-            api = "ViewZoomout"
-        elif fill < FILL_ACCEPT_LO:
-            steps = int(math.ceil(math.log(FILL_TARGET / fill) / math.log(ZOOM_STEP)))
-            api = "ViewZoomin"
-        else:
-            return fill, box
-        steps = max(1, min(MAX_ZOOM_STEPS, steps))
-
+        if not _touches_edge(box, w, h):
+            break
+        if _round == MAX_ROUNDS - 1:
+            notes.append("%s 零件一直贴边，可能被画面切掉一点" % view)
+            break
         try:
-            for _ in range(steps):
-                sw_com._value(doc, api)
-                time.sleep(ZOOM_SETTLE_SEC)
+            sw_com._value(doc, "ViewZoomout")
+            time.sleep(ZOOM_SETTLE_SEC)
         except Exception as exc:  # noqa: BLE001
-            notes.append("%s %s 失败（%s），按当前画面裁" % (view, api, type(exc).__name__))
-            return fill, box
-
+            notes.append("%s ViewZoomout 失败（%s），按当前画面裁"
+                         % (view, type(exc).__name__))
+            break
         box = _measure(doc, raw_path, w, h, notes)
         if box is None:
             return 0.0, None
 
     fill = _fill_of(box, w, h)
-    if not (FILL_ACCEPT_LO <= fill <= FILL_ACCEPT_HI):
-        notes.append("%s 缩放没收敛（fill=%.2f）" % (view, fill))
+    if fill < FILL_ACCEPT_LO:
+        notes.append("%s 零件在画面里占比偏小（fill=%.2f），按量到的轮廓裁" % (view, fill))
+    elif fill > FILL_ACCEPT_HI:
+        notes.append("%s 量到的轮廓几乎铺满画面（fill=%.2f），可能含画面装饰" % (view, fill))
     return fill, box
 
 
