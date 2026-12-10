@@ -392,7 +392,8 @@ export function makeFeatureTools({ call }) {
     name: 'sw_feat_hole_std',
     description:
       '按国家标准做标准孔（自研参数化，不依赖 Toolbox / 异型孔向导）。' +
-      'type=counterbore 为柱形沉孔（内六角圆柱头螺钉 GB/T 70.1），type=through 为光面通孔。' +
+      'type=counterbore 为柱形沉孔（内六角圆柱头螺钉 GB/T 70.1），' +
+      'type=countersink 为锥形沉孔（内六角沉头螺钉 GB/T 70.3，默认 90°），type=through 为光面通孔。' +
       'positions 一次传多个点时，所有通孔圆画在同一张草图一次贯通切除、所有沉孔圆画在第二张草图一次定深切除，' +
       '所以 1 个孔和 10 个孔特征树都只多 2 个切除特征。单位 mm。' +
       '档位：M3/M4/M5/M6/M8/M10/M12；配合 fit=close/medium/loose 决定通孔径（GB/T 5277）。',
@@ -401,8 +402,8 @@ export function makeFeatureTools({ call }) {
       properties: {
         type: {
           type: 'string',
-          enum: ['counterbore', 'through'],
-          description: 'counterbore=柱形沉孔（默认），through=只打通孔',
+          enum: ['counterbore', 'countersink', 'through'],
+          description: 'counterbore=柱形沉孔（GB/T 70.1，默认）；countersink=90°锥形沉孔（GB/T 70.3）；through=只打通孔',
         },
         standard: { type: 'string', description: '标准号，默认 GB/T 70.1' },
         size: {
@@ -442,7 +443,23 @@ export function makeFeatureTools({ call }) {
         },
         through_dia_mm: { type: 'number', description: '覆盖通孔径（毫米）' },
         cb_dia_mm: { type: 'number', description: '覆盖沉孔径（毫米）' },
-        cb_depth_mm: { type: 'number', description: '覆盖沉孔深（毫米）' },
+        cb_depth_mm: { type: 'number', description: '覆盖柱形沉孔深（毫米）；countersink 时也可作锥深覆盖' },
+        cs_dia_mm: {
+          type: 'number',
+          description: '锥形沉孔大径 D（毫米）；type=countersink 且 standard=GB/T 70.3 时默认取头部理论大径 dk',
+        },
+        cs_angle_deg: {
+          type: 'number',
+          description: '锥形沉孔总锥角（度），默认 90（GB/T 70.3）；建模拔模角取其一半',
+        },
+        cs_depth_mm: {
+          type: 'number',
+          description: '锥形沉孔深度（毫米）；不给则按 (D-d)/2/tan(angle/2) 自动使锥底收至通孔径',
+        },
+        autoDimension: {
+          type: 'boolean',
+          description: '默认 true：给孔草图圆补直径驱动尺寸（AutoDimension2），工程图可直接导入 Ø；false 关闭',
+        },
         ...docProp,
       },
       required: ['size', 'positions'],
@@ -457,9 +474,19 @@ export function makeFeatureTools({ call }) {
           `${d.message}`,
           `通孔径 Ø${d.throughDiaMm} mm（${d.fit}），切除特征 ${d.cutFeatureCount} 个`,
         ]
-        if (d.cbDiaMm) lines.push(`沉孔 Ø${d.cbDiaMm} × 深 ${d.cbDepthMm} mm`)
+        if (d.type === 'countersink' && d.cbDiaMm) {
+          lines.push(`锥沉孔 Ø${d.cbDiaMm} ${d.csAngleDeg}° × 深 ${d.cbDepthMm} mm`)
+        } else if (d.cbDiaMm) {
+          lines.push(`沉孔 Ø${d.cbDiaMm} × 深 ${d.cbDepthMm} mm`)
+        }
         for (const f of d.features ?? []) {
           lines.push(`  ${f.role === 'through' ? '通孔' : '沉孔'}：${f.name}（草图 ${f.sketch}）`)
+          const dm = f.dimension
+          if (dm) {
+            lines.push(dm.ok
+              ? `    直径驱动尺寸 Ø${dm.diameter_mm}：就绪（新增 ${dm.created?.length ?? 0} / 已有 ${dm.existing?.length ?? 0}）`
+              : `    直径驱动尺寸 Ø${dm.diameter_mm}：失败 ${dm.error || '未知原因'}`)
+          }
         }
         lines.push(`孔位：${(d.holes ?? []).map((h) => `${h.id}${fmtPt(h.position_mm)}`).join('  ')}`)
         return { text: lines.join('\n') }

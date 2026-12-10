@@ -6,15 +6,24 @@
 一律并进当前未发布的那个版本，不另开新号；修掉自己上一轮引入的 bug，也不单独立版本。
 只有用户实际用过一轮、确认这批可以了，才抬号。
 
-> **版本口径（2026-12-11）**：五包统一 `0.1.4`（此前记"core 0.1.4 / 其余 0.1.3"的口径已作废）。
-> 12-10 与 12-11 的改动（参数写法兼容、`dimension.sketch`、DFM、工程图四件、装配实体面）全部并入下方 `[未发布]`，未抬号。
+> **版本口径（2026-12-11）**：五包统一 `0.1.5`（此前 `0.1.4` 口径作废）。
+> 12-10 与 12-11 的改动（参数写法兼容、`dimension.sketch`、DFM、工程图四件、装配实体面、孔径标注闭环、DXF/DWG 导出）全部并入 `[0.1.5]`。
 > 此前过程号 core `0.3.0` / feature `0.4.0` / surface·mesh·param `0.2.0` 只作历史。
 >
-> **计数口径（2026-12-11 02:50）**：本包注册 **25 个工具**；桥合并五包共 **53 个 op**（含 `journal` / `journal_mark`），对外注册工具 **52 个**（`mesh_to_surface` 封存未注册）。下文 0.1.3 段里的"36 op / 35 工具 / core 12"是当时的快照，已作废。
+> **计数口径（2026-12-11 发布 0.1.5 时）**：本包注册 **26 个工具**；桥合并五包共 **54 个 op**（含 `journal` / `journal_mark`），对外注册工具 **53 个**（`mesh_to_surface` 封存未注册）。下文 0.1.3 段里的"36 op / 35 工具 / core 12"是当时的快照，已作废。
 
 ---
 
-## [未发布] - 2026-12-11（装配实体面配合 + G17 + 工程图三件）
+## [0.1.5] - 2026-12-11（装配实体面 + 工程图 + 孔径标注 + DXF/DWG）
+
+### 孔径标注闭环与 DXF/DWG 导出（2026-12-11，G18/G19）
+- **根因一：孔草图无驱动直径**。`hole_std` 用 `CreateCircle` 按圆心+圆周点画圆，几何完全定义但没有直径尺寸，`InsertModelAnnotations4` 导不出 Ø6.6/Ø11。新增 `sw_com.sketch_dimension_circles`：进草图 `AutoDimension2`（纯圆无需基准线，rv=0）→ 回读 → 置 `MarkedForDrawing`，幂等（已有匹配直径即不重复生成）。
+- **根因二：假直径符号**。本机 `AutoDimension2` 给圆生成的是 `IDimension.GetType()=0` 的线性尺寸 + 字面前缀 `<MOD-DIAM>`，SW/PDF 不解析、原样画成 ASCII。新增 `drawing_normalize_diameter_symbols`：把前缀替换为真实 `Ø`（U+00D8），并仅对这些尺寸局部应用 Arial（汉仪长仿宋对 U+00D8 映射异常；不写全局偏好，避免标题栏/其他文字缺字）。
+- `drawing_collect_dimension_values` 改用 `IView.GetDisplayDimensions()` 数组枚举（`GetFirstDisplayDimension` 链本机对多数视图为空）。
+- `drawing_annotate` 新增 `fixDiameterSymbols`（默认 true）/`diameterFont`；JS `sw_dwg_annotate` 同步。
+- **DXF/DWG 导出**：新增 `drawing_export`（对外工具 `sw_dwg_export`），按扩展名 `ModelDocExtension.SaveAs` 无人值守导出，DXF 回传 LINE/CIRCLE/ARC/DIMENSION 计数。G18 实测 DXF≈99KB（178 LINE/6 CIRCLE/6 ARC/15 DIMENSION）、DWG≈52KB（AC1015）。
+- 金样本：G18 断言图纸尺寸含 6.6/11、PDF 无 `<MOD-DIAM>`、DXF/DWG 非空且 DXF 几何图元≥10；G13/G14/G19 断言孔草图直径标注回传成功。
+
 ### 新增（`assembly` 的 mate 支持实体面，2026-12-11）
 `mate` 的 a / b 现在除了 `plane`（组件内基准面）还能写 `face`，按几何谓词在组件里挑实体面：
 
@@ -75,7 +84,7 @@ pdf=65907B title={'名称':'沉孔板','代号':'G18-001','材料':'Q235'}`。
 
 ---
 
-## [未发布] - 2026-12-10（重启后验收 + 参数写法兼容）
+## [0.1.5] - 2026-12-10（重启后验收 + 参数写法兼容）
 ### 新增（DFM 工艺自检，2026-12-10）
 `sw_forge_dfm_review` / `sw_forge_dfm_profiles` 两个工具，桥侧 op `dfm_review` / `dfm_profiles`。
 引擎 vendored 自 cadstudio 的 `solidworks-automation-skill`（`py/dfm/`，纯标准库、零 COM），原脚本未改，

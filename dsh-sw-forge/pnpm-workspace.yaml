@@ -1,0 +1,6 @@
+packages:
+  - packages/core
+  - packages/feature
+  - packages/surface
+  - packages/mesh
+  - packages/param

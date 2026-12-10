@@ -12,10 +12,37 @@
 约定：本文件只做参数解析与结果整理，COM 细节全在 sw_com.py；不跨包 import。
 """
 
+import os
+import re
+
 import sw_com
-from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
+from sw_forge_runtime import (
+    _sw, _target_doc, _need, _abs_path, _extension_save_as, log,
+)
 
 OPS = {}
+
+# DXF 实体类型行（组码 0），用于导出后确认"真有二维几何"而不是空文件。
+_DXF_ENTITIES = (
+    "LINE", "CIRCLE", "ARC", "SPLINE", "ELLIPSE", "DIMENSION",
+    "TEXT", "MTEXT", "INSERT", "HATCH", "LWPOLYLINE", "POLYLINE",
+)
+
+
+def _count_dxf_entities(path):
+    """best-effort 统计 DXF 文本里的图元数（DWG 二进制无法这样读）。"""
+    try:
+        with open(path, "r", encoding="utf-8", errors="ignore") as f:
+            txt = f.read()
+    except OSError:
+        return {}
+    counts = {}
+    for ent in _DXF_ENTITIES:
+        n = len(re.findall(r"(?m)^\s*%s\s*$" % ent, txt))
+        if n:
+            counts[ent.lower()] = n
+    counts["total"] = sum(v for k, v in counts.items() if k != "total")
+    return counts
 
 
 def op(cls=None):
@@ -171,3 +198,62 @@ def drawing_section(args):
     result["ok"] = True
     result["drawing"] = sw_com.doc_title(drw)
     return result
+
+
+@op
+def drawing_export(args):
+    """把当前工程图导出为 DXF / DWG / PDF（激光切割、线切割外协下料）。
+
+    args:
+      path: 目标全路径，扩展名决定格式（.dxf/.dwg/.pdf）。
+      format: 可选 dxf/dwg/pdf；不给则按 path 扩展名推断。
+      overwrite: 默认 true（覆盖旧文件；SaveAs 内部另有备份回滚）。
+      doc: 目标图纸，留空用当前活动文档。
+
+    DXF 是文本格式，额外回传 entities（LINE/CIRCLE/ARC/DIMENSION 等计数），
+    用于确认导出的是带几何的图纸而不是空壳；DWG 为二进制，只回字节数。
+    """
+    sw = _sw(args)
+    drw = _target_doc(sw, args)
+
+    path = str(args.get("path") or "").strip()
+    if not path:
+        raise sw_com.SwError("BAD_REQUEST：导出必须给 path（.dxf/.dwg/.pdf）")
+    path = _abs_path(path)
+
+    fmt = str(args.get("format") or "").strip().lower()
+    if not fmt:
+        ext = os.path.splitext(path)[1].lstrip(".").lower()
+        fmt = {"dxf": "dxf", "dwg": "dwg", "pdf": "pdf"}.get(ext, ext)
+    if fmt not in ("dxf", "dwg", "pdf"):
+        raise sw_com.SwError(
+            "BAD_REQUEST：format 只支持 dxf/dwg/pdf，收到 %r" % fmt)
+
+    want_ext = "." + fmt
+    if os.path.splitext(path)[1].lower() != want_ext:
+        path = os.path.splitext(path)[0] + want_ext
+
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    if os.path.exists(path) and not bool(args.get("overwrite", True)):
+        raise sw_com.SwError(
+            "FILE_EXISTS：目标已存在 %s（overwrite=true 可覆盖）" % path)
+
+    result = _extension_save_as(drw, path)
+    if not result.get("ok"):
+        raise sw_com.SwError(
+            "EXPORT_FAILED：导出 %s 失败（错误 %s / 警告 %s）"
+            % (path, result.get("errors"), result.get("warnings")))
+
+    out = {
+        "ok": True,
+        "drawing": sw_com.doc_title(drw),
+        "path": path,
+        "format": fmt,
+        "bytes": result.get("bytes") or (
+            os.path.getsize(path) if os.path.exists(path) else 0),
+    }
+    if fmt == "dxf":
+        out["entities"] = _count_dxf_entities(path)
+    return out

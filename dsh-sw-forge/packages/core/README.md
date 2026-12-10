@@ -5,7 +5,7 @@ SolidWorks 插件，给 DeepSeek Harness 用。**系列里的核心包**。
 五个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-dsh-sw-forge            文档 / 建模 / 检查 / 装配 / DFM / 工程图   25 个工具   ← 本包，通道归它管
+dsh-sw-forge            文档 / 建模 / 检查 / 装配 / DFM / 工程图   26 个工具   ← 本包，通道归它管
 dsh-sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    13 个工具
 dsh-sw-forge-surface    曲面                        6 个工具
 dsh-sw-forge-mesh       网格与逆向                   3 个工具（+1 封存）
@@ -17,11 +17,11 @@ dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具
 
 0.1.0 做的是**基础闭环**：从新建一个零件，到画出几何、核对尺寸、落盘、导出、截图。0.1.4 起再加上参数化（改尺寸/方程式联动）、装配、干涉与 BOM。
 
-![status](https://img.shields.io/badge/version-0.1.4-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
+![status](https://img.shields.io/badge/version-0.1.5-blue) ![status](https://img.shields.io/badge/实机验证-SW2024首轮联调-brightgreen)
 
 ---
 
-## 二十五个工具
+## 二十六个工具
 
 | 工具 | 用途 |
 | --- | --- |
@@ -45,8 +45,9 @@ dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具
 | `sw_forge_design_study` | 参数扫描：改尺寸→重建→读体积，≤50 变体，结束恢复原值 |
 | `sw_dwg_view` | 工程图四视图：已存盘零件 → A4 图纸，本地化视图名候选链 + 1:1 比例，可 `save` 落盘 |
 | `sw_dwg_title` | 标题栏：`SetupSheet5` 复位图纸比例 + 写「名称/代号/材料」 |
-| `sw_dwg_annotate` | 模型尺寸导入（`InsertModelAnnotations4`），`markModel` 可先批量标记 |
+| `sw_dwg_annotate` | 模型尺寸导入（`InsertModelAnnotations4`），`markModel` 可先批量标记；默认把字面 `<MOD-DIAM>` 前缀规范化为真实 Ø（局部 Arial） |
 | `sw_dwg_section` | 剖视图：父视图上画剖切线 → 「剖面视图 A-A」，可设深度与自由放置 |
+| `sw_dwg_export` | 工程图导出 DXF/DWG/PDF；DXF 回传 LINE/CIRCLE/ARC/DIMENSION 图元计数，供激光/线切割外协下料 |
 | `sw_forge_dfm_review` | 工艺自检：壁厚/成型空间/悬垂/孔径/折弯/割缝，内置 4 档（bambu-x1c / fdm-generic / sla / cnc-3axis），`status` 恒为 `review_required` 或 `blocked` |
 | `sw_forge_dfm_profiles` | 列出内置工艺档位与阈值指纹，纯文件读取 |
 
@@ -285,7 +286,7 @@ npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\core
 ## 状态
 
 0.1.0 的 JS 侧和 Python 侧都过了一轮冒烟：24 个 JS 文件 `node --check`、6 个 Python 文件 `py_compile`、一行 JSON 往返、
-带上功能包的 `py/` 目录时 op 会被自动发现，**12-11 实测全桥 53 个 op**（core 25：doc 14 + log 2 + dfm 2 + drawing 3 + assembly 4；feature 13：9 + hole_std 2 + thread 2；surface 6；mesh 4；param 5）。
+带上功能包的 `py/` 目录时 op 会被自动发现，**12-11 发布 0.1.5 时全桥 54 个 op**（core 26：doc 14 + log 2 + dfm 2 + drawing 4 + assembly 4；feature 13：9 + hole_std 2 + thread 2；surface 6；mesh 4；param 5）。
 
 0.2.0 的守卫与清点：离线单测 21 项全过（假 SW 对象），真机拒绝路径也验证过——
 `new` / `open` 在文档超标时返回结构化错误（`DOC_BUDGET_BLANK` / `DOC_BUDGET_TOTAL`），

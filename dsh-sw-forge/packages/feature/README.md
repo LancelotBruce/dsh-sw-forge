@@ -14,7 +14,7 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 
 | `sw_feat_draft` | 拔模（angle_deg × neutral × faces），InsertMultiFaceDraft 双 mark 选择 | ✅ 已验证 |
 | `sw_feat_pattern` | 线性 / 圆周阵列（方向/轴自动推导，`feature` 指定母特征） | ✅ 已验证 |
 | `sw_feat_hole_wizard` | 在 front 平面打圆孔（草图圆 + 切除，非标准件特征） | ✅ 已验证 |
-| `sw_feat_hole_std` | 参数化标准孔（GB/T 70.1）：`counterbore` / `through`，M3–M12，`fit` 三档，`positions` 多点批处理 | ✅ 已验证（G13/G14） |
+| `sw_feat_hole_std` | 参数化标准孔：GB/T 70.1 柱形沉孔 `counterbore` / GB/T 70.3 锥形沉孔 `countersink`（默认 90°，`cs_angle_deg`/`cs_dia_mm`/`cs_depth_mm`）/ 光通孔 `through`，M3–M12，`fit` 三档，`positions` 多点批处理；默认 `autoDimension=true` 给孔草图补直径驱动尺寸，工程图可直接导入 Ø | ✅ 已验证（G13/G14/G19） |
 | `sw_feat_hole_table` | 查内置孔规格表（纯数据） | ✅ |
 | `sw_feat_thread` | 实体内外螺纹：`external` 自带毛坯切牙槽 / `internal` 打底孔再切，`fit_clearance_mm` 默认 0.15 | ✅ 已验证（G15/G16） |
 | `sw_feat_thread_table` | 查内置实体螺纹表（GB/T 197，纯数据） | ✅ |

@@ -250,6 +250,60 @@ function makeSectionTool({ call }) {
   })
 }
 
+/** 导出 DXF/DWG/PDF（外协下料）。 */
+function makeExportTool({ call }) {
+  return defineTool({
+    name: 'sw_dwg_export',
+    description:
+      '把当前工程图导出为 DXF/DWG（激光切割、线切割外协直接下料）或 PDF。'
+      + 'path 扩展名决定格式（.dxf/.dwg/.pdf），也可用 format 显式指定。'
+      + 'DXF 会回传 LINE/CIRCLE/ARC/DIMENSION 等图元计数，确认导出的是带几何的图纸。',
+    parameters: {
+      type: 'object',
+      properties: {
+        path: {
+          type: 'string',
+          description: '导出全路径，如 D:\\out\\plate.dxf（.dxf/.dwg/.pdf）',
+        },
+        format: {
+          type: 'string',
+          enum: ['dxf', 'dwg', 'pdf'],
+          description: '可选，默认按 path 扩展名推断',
+        },
+        overwrite: { type: 'boolean', description: '默认 true，覆盖已存在文件' },
+        doc: { type: 'string', description: '目标图纸名或路径，留空用当前活动文档' },
+      },
+      required: ['path'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 120_000,
+    async execute(args, exec) {
+      try {
+        const r = await call('drawing_export', args, exec)
+        const lines = [
+          `已导出 ${String(r.format).toUpperCase()}：${r.path}（${r.bytes} B）`,
+        ]
+        const e = r.entities
+        if (e) {
+          lines.push(
+            `图元：LINE ${e.line ?? 0} / CIRCLE ${e.circle ?? 0} / ARC ${e.arc ?? 0}`
+            + ` / DIMENSION ${e.dimension ?? 0}（共 ${e.total ?? 0}）`,
+          )
+        }
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  })
+}
+
 export function makeDrawingEnhanceTools({ call }) {
-  return [makeTitleTool({ call }), makeAnnotateTool({ call }), makeSectionTool({ call })]
+  return [
+    makeTitleTool({ call }),
+    makeAnnotateTool({ call }),
+    makeSectionTool({ call }),
+    makeExportTool({ call }),
+  ]
 }

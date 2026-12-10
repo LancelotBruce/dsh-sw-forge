@@ -1,16 +1,16 @@
 # 工具一览与未竟目标
 
-2026-12-11 · dsh-sw-forge 五包 **52 个注册工具**（core 25 / feature 13 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论 · 18 条金样本全 PASS
+2026-12-11 · dsh-sw-forge 五包 **53 个注册工具**（core 26 / feature 13 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论 · 19 条金样本全 PASS
 
-> **本版口径（2026-12-11）**：新增 `dfm_review` / `dfm_profiles`（工艺自检，内置 4 档）、`hole_std` / `hole_table`（参数化标准孔，替代 HoleWizard5）、`thread` / `thread_table`（实体内外螺纹）、`sw_dwg_title` / `sw_dwg_annotate` / `sw_dwg_section`（工程图标题栏/尺寸导入/剖视）；`assembly` 的 mate 支持实体面。
-> 金样本 `tests/golden` 18 条全 PASS（187 s）；`baseline.json` 录 17 条，缺 `G17_assembly_bolt_plate`。
-> 桥 op **53 个**（装机 = 仓库），52 与 53 的差 1 是封存未注册的 `mesh_to_surface`。
+> **本版口径（2026-12-11，v0.1.5）**：新增 `dfm_review` / `dfm_profiles`（工艺自检，内置 4 档）、`hole_std` / `hole_table`（参数化标准孔，替代 HoleWizard5；`autoDimension` 默认开、GB/T 70.3 锥沉孔 `countersink`）、`thread` / `thread_table`（实体内外螺纹）、`sw_dwg_title` / `sw_dwg_annotate` / `sw_dwg_section` / `sw_dwg_export`（工程图标题栏/尺寸导入/剖视/DXF·DWG 导出）；`assembly` 的 mate 支持实体面。
+> 金样本 `tests/golden` 19 条全 PASS（209.2 s）；`baseline.json` 已录 G01–G19（含 G17 装配、G19 锥沉孔）。
+> 桥 op **54 个**（装机 = 仓库），53 与 54 的差 1 是封存未注册的 `mesh_to_surface`。
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
 > 文档级参数同时接受 camelCase 与 snake_case（`readOnly` / `read_only` 都行）；`param_equation` 已实测可用。
 
-> **版本口径（2026-12-10 发版统一）**：五包统一 `0.1.4`——core 新增 `assembly`/`interference`/`bom`/`study` 四个 op（已实机验收）；feature/surface/mesh/param 对齐同号；根 `package.json` 补上 `packages/feature` 工作区、四个子包声明 `peerDependencies: dsh-sw-forge ^0.1.4`、`engines` 加 `os: win32`。12-10 之后还有一批改动未抬号（`readOnly` 别名、`dimension.sketch`、`param_set` 包围盒回包、`feat_pick` 边明细），并入下一个未发布版本。
+> **版本口径（2026-12-11 发布 v0.1.5）**：五包统一 `0.1.5`。0.1.4 之后的改动（`readOnly` 别名、`dimension.sketch`、`param_set` 包围盒回包、`feat_pick` 边明细、装配实体面、工程图四件、孔径标注闭环、GB/T 70.3 锥沉孔、DXF/DWG 导出）全部并入本版。四个扩展包的内部 peer 由 `^0.1.4` 改为 `workspace:*`（pnpm 离线可解析，`pnpm publish` 时自动转回实际版本），并新增 `pnpm-lock.yaml` / `pnpm-workspace.yaml`。
 >
 > **计数口径（2026-12-10 核）**：对外注册工具 **42 个**（core 19 / feature 9 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **43 个**（core 19 含 `journal`/`journal_mark`、feature 9、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 43。
 
@@ -82,7 +82,7 @@
 | `sw_feat_draft` | 拔模（**内部 op 名 `feat_draft`**）：`angle_deg` 角、`neutral` 中性面（六向，默认 bottom）、`faces`（默认 `vertical` 全部竖直侧面，也可 `all` 或方向别名）。配方固定为"中性面 `Select2(False, mark=1)` + 侧面 `Select2(True, mark=2)` → `InsertMultiFaceDraft(rad, flip, False, prop_type, False, False)`"。**选完面之后不要读特征树**，否则 `tree_items` 阻塞 100 s+；体积/bbox 都在调用成功后读。实测 60×40×10 板、底面中性 10°：4 面出斜面，V 24000→25804.72 mm³，bbox 63.53×43.53×10（单边外扩 1.7633 = 10·tan10°，吻合） |
 | `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征 |
 | `sw_feat_hole_wizard` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
-| `sw_feat_hole_std` | **参数化标准孔**（GB/T 70.1）：`type=counterbore`（柱形沉孔，内六角圆柱头）/ `through`（光面通孔），M3–M12，`fit=close/medium/loose` 按 GB/T 5277 定通孔径，`positions` 一次给多个点——**N 个孔只多 2 个切除特征**（通孔一张草图一次贯通、沉孔第二张草图一次定深）。本机缺 Toolbox 组件，HoleWizard5 的 19 参路线已放弃，孔类需求走这个 |
+| `sw_feat_hole_std` | **参数化标准孔**（GB/T 70.1 柱沉 / GB/T 70.3 锥沉）：`type=counterbore`（柱形沉孔，内六角圆柱头）/ `countersink`（90° 锥沉，`cs_dia_mm`/`cs_angle_deg`/`cs_depth_mm`，锥深缺省按几何自动推算）/ `through`（光面通孔），M3–M12，`fit=close/medium/loose` 按 GB/T 5277 定通孔径，`positions` 一次给多个点；默认 `autoDimension=true` 给孔草图补直径驱动尺寸（工程图可直接导入 Ø）——**N 个孔只多 2 个切除特征**（通孔一张草图一次贯通、沉孔第二张草图一次定深）。本机缺 Toolbox 组件，HoleWizard5 的 19 参路线已放弃，孔类需求走这个 |
 | `sw_feat_hole_table` | 查内置孔规格表：M3–M12 的三档通径、沉孔径、沉孔深，纯数据 |
 | `sw_feat_helix` | 螺旋线/涡状线（**内部 op 名 `feat_helix`**）：`diameter_mm`+`plane` 自动画圆，或直接给 `sketch`；`height_mm`/`pitch_mm`/`revolutions` 按 `height_type`（0 高+螺距 / 1 高+圈数 / 2 螺距+圈数）取两个。回包给 `heightMm`/`pitchMm`/`revolutions`/`partBoxMm`/`startPointMm`（起点模型坐标，直接喂 `sw_forge_ref_plane` 的 `point`）。曲线件读不了质量属性，验收看包围盒；`feat.GetDefinition()` 后期绑定不可用 | ✅ op 级已验证（`螺旋线/涡状线1`、`Helix`，h=50/32 与包围盒 Z 向吻合；起点回读 (10,0,0)） |
 | `sw_feat_thread` | **实体内外螺纹**（不依赖 Toolbox）：`mode=external` 自带毛坯圆柱再切螺旋牙槽（螺栓/丝杆）、`internal` 先打底孔再切（螺母/螺纹孔）；`fit_clearance_mm` 默认 0.15——外缩 d−cl、内放 d1+cl，两件总间隙正好 = cl，面向 3D 打印配合。M10×1.5 实测外螺纹 +0.26%、内螺纹 +0.02%（相对解析值），槽底宽 <0.35 mm 会被 SW 拒切 |
@@ -110,8 +110,8 @@
 
 ## 验收状态
 
-- **52 个注册，50 个可用**：`feat_edit` 受限（后期绑定 COM 下写入不持久），`mass_properties` 偶发不回体积/bbox（⚠️ 不计入可用）；`mesh_to_surface` 封存未注册——所以 52 与桥 53 个 op 的差就是它
-- **12-11 全量金样本 18/18 PASS**（`tests/golden`，187 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 3、PDF 65,907 B）
+- **53 个注册**：`feat_edit` 受限（后期绑定 COM 下写入不持久）；`mesh_to_surface` 封存未注册（故 53 与桥 54 个 op 差 1）。质量属性在 G01–G19 全量回归中稳定回读。
+- **12-11 全量金样本 19/19 PASS**（`tests/golden`，209.2 s、0 ERR、无遗留文档）：G12 DFM 薄壁小孔、G13/G14 标准孔、G15/G16 实体内外螺纹 M10、G17 沉头螺栓装配（配合 同心1/重合1、端面缝 0.000、负样本 1374 mm³ 可检出）、G18 剖视+标注+标题栏（`total=5`、`sheet=1.0`、annot 13、PDF 84,135 B、DXF 101,722 B / DWG 52,542 B）、G19 GB/T 70.3 锥沉孔（V=45457.836，与解析一致）
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
 - 仪表盒底壳验收 **6/6 全过**（2026-12-10 第二轮）：`草图1`(120×80) + `草图2`(130×90) 各标尺寸，加方程 `"D1@草图2" = "D1@草图1" + 10`，改 `D1@草图1` 120→140 后法兰自动跟到 150，bbox **150×90×45**、体积 108,509.8 mm³、特征树 33 项、重建零错误。交付件 `assets\gear\仪表盒底壳-参数化150.SLDPRT`
 - **方程语法的坑**：`Add2` 要求式子里的尺寸名带英文双引号；写成命名方程（如 `长度 = 140`，名字不带引号）会 `EQUATION_FAILED` / 返 -1。通道一直是通的，是语法问题
@@ -144,7 +144,7 @@
 10. ~~**JS 侧改动待生效**~~——2026-12-10 已随两次重启加载（DSH host 01:15 起）；本版 JS 改动（description 统一、`sketch` 参数、snake 别名）仍需下次重启进工具目录
 11. **录制文件不会自己清**——`D:\DSH-MODELING\work\logs` 只增不删（一个 run 一个文件，超 6 MB 才换新）；
     要不要按天数/总量清理，等实际攒出几十个 run 再定
-12. **G17 落基线 + 重启核 52**——`G17_assembly_bolt_plate` 已 PASS 但未写进 `baseline.json`；三个工程图工具（title/annotate/section）已提交同步，需重启宿主才进会话工具列表（49 → 52）
+12. ~~**G17 落基线 + 重启核 52**~~——G17 已入 baseline，工程图工具随 0.1.5 同步；JS 侧待用户重启 dsh-tailcat-host 后生效（现 53 工具）
 13. ~~**元信息口径**~~——`TOOLS.md` / 根 README / 五包 README / core CHANGELOG 的 42→52 已于 `8916b0d` 对齐
-13. **未发布改动仍堆着**——五包统一 0.1.4，12-10/12-11 的所有改动都在各包 CHANGELOG 的 `[未发布]` 段；`v0.1.4` tag 未建、`pnpm-lock.yaml` 未重算、全部 commit 未 push
+13. ~~**未发布改动仍堆着**~~——✅ 2026-12-11 已收口：五包统一 `0.1.5`、各包 CHANGELOG 未发布段全部归并、`pnpm-lock.yaml` 已重算（内部 peer 改 `workspace:*`）、装机副本已 sync；tag `v0.1.5` 与 push 见发布记录。
 
