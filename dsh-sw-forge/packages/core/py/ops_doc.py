@@ -581,13 +581,25 @@ def dimension(args):
 
 @op
 def plane(args):
-    """在标准基准面上偏移出一个平行新基准面。
+    """基准面。两种模式：
 
+    ── 偏移模式（默认）────────────────────────────────────────────
+    在标准基准面上偏移出一个平行新基准面。
     用途：loft 的两张轮廓必须不共面，但只有 front/top/right 三个标准面时，
     第二张轮廓没地方画。先在 front 前 offset 50 mm 建一张面，再 `sketch(on="基准面1")`。
+
+    ── 垂直曲线模式（给 curve + point）──────────────────────────────
+    过曲线上一点、垂直于该曲线——弹簧/螺纹的轮廓面。扫掠吃曲线时轮廓面不垂直，
+    SW 会把轮廓投影到法平面，体积按 cosθ 缩水（实测 626.57 vs 理论 3997.53）；
+    换成这张面后同一套轮廓 V=2248.45 / 理论 2248.61。
+    参数：curve（曲线特征名，螺旋线这类）、point（曲线上一点，mm）；
+    `flip` 在这条路上无效。
     """
     sw = _sw(args)
     doc = _target_doc(sw, args)
+    curve = str(args.get("curve") or "").strip()
+    if curve:
+        return sw_com.plane_on_curve(doc, curve=curve, point_mm=args.get("point"))
     distance = args.get("distance_mm", args.get("distance", 50.0))
     return sw_com.ref_plane(
         doc,

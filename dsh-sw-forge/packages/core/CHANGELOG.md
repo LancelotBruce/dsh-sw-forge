@@ -25,7 +25,39 @@
   同一场景降到 12.7 s。
 - **几何前提**：轮廓平面要垂直于路径起点。非垂直时 SW 会把轮廓投影到法平面，体积按 cosθ 缩水——
   实测 626.5714 mm³，理论 π·2²·5·√((2π·10)²+10²)=3997.53 mm³，乘 cos(θ)=0.1567 得 626.4，
-  与实测吻合（差 0.03%）。所以**弹簧/螺纹要成形，还缺一个"垂直于曲线"的基准面**。
+  与实测吻合（差 0.03%）。→ 已解决，见下面"垂直曲线基准面"。
+
+### 新增（垂直曲线基准面，2026-12-10）
+- `sw_com.plane_on_curve(doc, curve, point_mm)`：过曲线上一点、**垂直于**该曲线的基准面。
+  走的是 `InsertRefPlane(2 Perpendicular, 0, 4 Coincident, 0)`，先开一张 3D 草图放一个点
+  （`EXTSKETCHPOINT`）当"曲线上的点"。op 层仍叫 `plane`（`sw_forge_ref_plane`），
+  给 `curve` + `point` 就走这条路，计数口径不变（42 工具 / 43 op）。
+- **破案关键：`SelectByID2` 的 mark 就是约束槽位序号 0/1/2。** 两个引用都用默认 mark 0 时，
+  SW 认为引用全挤在第 1 槽，一律返回 None（耗时 0.1 s）；mark 改对后一次成功。
+  单引用（只给曲线）无论怎么配 `OptionOriginOnCurve(512)` 都建不出来——曲线自身定不出面。
+  三点定面同理：三个点 mark 0/1/2 + `(4,0,4,0,4,0)` 立刻出 `基准面1`。
+- 约束常量表从 `swconst.tlb` 直接 dump（`platform` 里 Python + `pythoncom.LoadTypeLib`）：
+  1 Parallel / 2 Perp / 4 Coincident / 8 Distance / 16 Angle / 32 Tangent / 64 Project /
+  128 MidPlane / 256 Flip / 512 OriginOnCurve / 1024 ProjectToNearest。
+- 实测（新零件，ops 层）：`feat_helix`（Φ20 / 高 50 / 螺距 10 / 5 圈）→ `plane_on_curve`
+  过起点 (10,0,0) → `基准面1`；其上画 Φ3 圆 → `sweep` → `扫描1`，
+  **V = 2248.450 mm³（理论 π·1.5²·318.119 = 2248.610，比值 0.9999）**；草图原点回读 (10,0,0)，
+  平面法向与起点切向夹角 **0.000°**。整链（含建螺旋线）51 s，其中平面 1.3 s、轮廓草图 0.05 s、扫掠 0.5 s。
+
+### 修复（螺旋线在场时读树阻塞，2026-12-10）
+- `_pick_plane` 不再调 `tree_items`：front/top/right 走新的 `base_plane_feats`（只走顶层链、
+  凑够 3 个 RefPlane 就停），基准面**名字**直接交给 `select_plane` 用 `SelectByID2(name,"PLANE")` 选，
+  完全不读树。
+- `sketch()` 去掉进入前的 `feature_names` 与退出后的树差集，改用 `GetLastFeatureAdded`；
+  `ref_plane()` 的 `newFeatures` 也改用它。
+- 效果：**螺旋线之后再开草图 278 s → 0.05 s**；偏移基准面 6.9 s → 0.6 s；放样回归 V=24870.06 不变（理论 24870.94）。
+- `_model_to_sketch_local` 的矩阵布局改正：`MathTransform.ArrayData` 是
+  `[0..8]` 3×3 旋转（行主序）+ `[9..11]` 平移（米）+ `[12..15]` 尾巴；旧代码按 4 列切成 4×4，
+  读到的行不正交、还把平移当成 1 米加到 X 上。同布局新增 `_sketch_to_model` / `_sketch_normal`，
+  `sketch()` 回包带 `transform` 与 `originMm`。
+- 备注：`GetPartBox` / `GetBodyBox` 对这条螺旋扫掠件给 26.094×26.094×52.963 mm，
+  数值扫描的管状体真值是 23×23×52.963（Z 完全吻合，XY 各多 3.09）—— 曲面件的 box 偏松，
+  判断体积/形状以质量属性为准。
 
 
 ### 修复（草图坐标与选择后读树，2026-12-10）

@@ -26,7 +26,7 @@
 | `sw_forge_build` | 多步建模：`sketch` / `extrude` / `cut` / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% | 扫掠路径可为草图，也可为曲线特征（螺旋线）：内部按 `SKETCH`→`REFERENCECURVES` 兜底，回包带 `pathKind`。
 | `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树。**2026-12-10 报回退**：有会话里只回特征树/标题、不回体积与 bbox（量只能从 `view` 图注拿），原因待查 |
 | `sw_forge_sketch_face` | 在实体面上建草图（配合 `build` 的 `cut` 开侧壁孔）；已注册，只差一次会话内验收 |
-| `sw_forge_ref_plane` | **偏移基准面**（内部 op plane）：在 front/top/right 上偏移一个平行新面，distance_mm 非 0、lip 反向。2026-12-10 实测 front +50 mm → 基准面1（RefPlane，6.9 s），是 loft 第二轮廓的唯一出路 |
+| `sw_forge_ref_plane` | **基准面**（内部 op plane），两种模式：① **偏移**——在 front/top/right 上偏移一个平行新面，`distance_mm` 非 0、`flip` 反向（实测 front +50 mm → 基准面1，loft 第二轮廓的唯一出路）；② **垂直曲线**——给 `curve` + `point`（曲线上的点 mm），过该点且垂直于曲线，**弹簧/螺纹的轮廓面靠它**。实测：Φ20/螺距 10/5 圈螺旋线起点 (10,0,0) → 基准面1，其上 Φ3 轮廓扫出 **V=2248.45**（理论 2248.61，比值 0.9999），法向与起点切向夹角 0.000°。要点：`InsertRefPlane` 的引用靠 `SelectByID2` 的 **mark=0/1** 分约束槽，全用默认 0 会一律返回 None |
 | `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制）。**注意**：另存后文件被 SW 持锁，外部 `Get-FileHash` 读不了，要用共享读句柄或先 `close` 再读 |
 | `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF 导出 |
@@ -72,7 +72,7 @@
 | `sw_feat_draft` | 拔模（**内部 op 名 `feat_draft`**）：`angle_deg` 角、`neutral` 中性面（六向，默认 bottom）、`faces`（默认 `vertical` 全部竖直侧面，也可 `all` 或方向别名）。配方固定为"中性面 `Select2(False, mark=1)` + 侧面 `Select2(True, mark=2)` → `InsertMultiFaceDraft(rad, flip, False, prop_type, False, False)`"。**选完面之后不要读特征树**，否则 `tree_items` 阻塞 100 s+；体积/bbox 都在调用成功后读。实测 60×40×10 板、底面中性 10°：4 面出斜面，V 24000→25804.72 mm³，bbox 63.53×43.53×10（单边外扩 1.7633 = 10·tan10°，吻合） |
 | `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征 |
 | `sw_feat_hole_wizard` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
-| `sw_feat_helix` | 螺旋线/涡状线（**内部 op 名 `feat_helix`**）：`diameter_mm`+`plane` 自动画圆，或直接给 `sketch`；`height_mm`/`pitch_mm`/`revolutions` 按 `height_type`（0 高+螺距 / 1 高+圈数 / 2 螺距+圈数）取两个。回包给 `heightMm`/`pitchMm`/`revolutions`/`partBoxMm`。曲线件读不了质量属性，验收看包围盒；`feat.GetDefinition()` 后期绑定不可用 | ✅ op 级已验证（`螺旋线/涡状线1`、`Helix`，h=50/32 与包围盒 Z 向吻合） |
+| `sw_feat_helix` | 螺旋线/涡状线（**内部 op 名 `feat_helix`**）：`diameter_mm`+`plane` 自动画圆，或直接给 `sketch`；`height_mm`/`pitch_mm`/`revolutions` 按 `height_type`（0 高+螺距 / 1 高+圈数 / 2 螺距+圈数）取两个。回包给 `heightMm`/`pitchMm`/`revolutions`/`partBoxMm`/`startPointMm`（起点模型坐标，直接喂 `sw_forge_ref_plane` 的 `point`）。曲线件读不了质量属性，验收看包围盒；`feat.GetDefinition()` 后期绑定不可用 | ✅ op 级已验证（`螺旋线/涡状线1`、`Helix`，h=50/32 与包围盒 Z 向吻合；起点回读 (10,0,0)） |
 | `sw_feat_edit_feature` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
 
 ### param — `dsh-sw-forge-param`（5 个，全部可用）

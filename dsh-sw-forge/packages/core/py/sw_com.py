@@ -977,6 +977,37 @@ def base_planes(doc) -> list[tuple[str, Any]]:
     return [(name, feat) for name, kind, feat in tree_items(doc) if kind == "RefPlane"]
 
 
+def base_plane_feats(doc, limit: int = 3) -> list[tuple[str, Any]]:
+    """只走**顶层**链、凑够 limit 个基准面就停的 base_planes。
+
+    `tree_items` 会把整棵树（含「实体」「曲面实体」文件夹的子特征）读一遍，
+    螺旋线在场时一次实测 40–300 s；而三个标准基准面就挂在树的最前面，
+    读几个节点就够。2026-12-10 建螺旋线后再开草图就卡在这里。
+    """
+    out: list[tuple[str, Any]] = []
+    try:
+        feat = _value(doc, "FirstFeature")
+    except Exception:  # noqa: BLE001
+        feat = None
+    guard = 0
+    while feat is not None and len(out) < limit and guard < 64:
+        guard += 1
+        try:
+            kind = str(_value(feat, "GetTypeName2"))
+        except Exception:  # noqa: BLE001
+            kind = ""
+        if kind == "RefPlane":
+            try:
+                out.append((str(_value(feat, "Name")), feat))
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            feat = _value(feat, "GetNextFeature")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
 def plane_mode(name: str) -> str:
     """把任何语言的基准面名归一成 front/top/right。
 
@@ -1002,21 +1033,29 @@ def plane_mode(name: str) -> str:
 
 
 def _pick_plane(doc, on: str):
-    """on: front/top/right（任何语言的模板都认）或基准面自己的名字。"""
-    planes = base_planes(doc)
-    if not planes:
-        raise SwError("COM_NULL：这个零件里没有基准面")
+    """on: front/top/right（任何语言的模板都认）或基准面自己的名字。
+
+    返回 (名字, 特征对象)。**名字走不通时不读树**：直接返回特征对象 None，
+    由 `select_plane` 用 SelectByID2 按名字选（螺旋线在场时读树 100 s+）。
+    """
     key = (on or "front").strip().lower()
     by_key = {"front": 0, "top": 1, "right": 2, "前视": 0, "上视": 1, "右视": 2}
     if key in by_key:
+        planes = base_plane_feats(doc, limit=3)
+        if not planes:
+            raise SwError("COM_NULL：这个零件里没有基准面")
         idx = by_key[key]
         if idx >= len(planes):
             raise SwError(f"COM_NULL：找不到第 {idx + 1} 个基准面")
         return planes[idx]
-    for name, feat in planes:
-        if name.lower() == key:
-            return name, feat
-    raise SwError(f"BAD_REQUEST：找不到基准面 {on!r}（可用 front/top/right 或基准面名字）")
+    return (str(on).strip(), None)
+
+
+def select_plane(doc, name: str, feat=None) -> bool:
+    """选中基准面：有特征对象就 Select2，没有就按名字 SelectByID2（不读树）。"""
+    if feat is not None:
+        return _select(feat)
+    return select_by_id2(doc, name, "PLANE", False)
 
 
 def _point(p) -> tuple[float, float, float]:
@@ -1151,12 +1190,18 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
     纪律：`before` 必须在选中之前取——选完对象再读特征树会长时间阻塞
     （拔模 2026-12-10 实测 100 s+），InsertRefPlane 会被饿死。
     约束常量 8 = swRefPlaneReferenceConstraint_Distance，距离单位是米。
+
+    约束常量表（2026-12-10 从 `swconst.tlb` 直接 dump 出来的，别再猜）：
+      1 Parallel / 2 Perpendicular / 4 Coincident / 8 Distance / 16 Angle
+      32 Tangent / 64 Project / 128 MidPlane
+      256 Flip / 512 OriginOnCurve / 1024 ProjectToNearest / 2048 ...
+    **每多一个引用，SelectByID2 的 mark 必须跟着变 0/1/2**——所以这里单引用
+    用 mark 0 就够；两个引用见 `plane_on_curve`。
     """
     _require_part(doc, "基准面")
     plane_name, plane_feat = _pick_plane(doc, on)
-    before = set(feature_names(doc))
     _clear_selection(doc)
-    if not _select(plane_feat):
+    if not select_plane(doc, plane_name, plane_feat):
         raise SwError(f"COM_ERROR：选不中基准面 {plane_name!r}")
     dist = float(distance_mm) * MM
     if flip:
@@ -1184,7 +1229,141 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
         "name": name,
         "type": kind,
         "distanceMm": float(distance_mm) * (-1 if flip else 1),
-        "newFeatures": [n for n in feature_names(doc) if n not in before],
+        "newFeatures": [name],
+    }
+
+
+def _sketch_to_model(mat16, pts_mm):
+    """草图局部 mm 点 → 模型 mm 点。
+
+    ── ArrayData 的真实布局（2026-12-10 连下标 dump 出来的，别再按 4 列切）──
+      [0..8]  = 3×3 旋转，**行主序**（r0=d0,d1,d2；r1=d3,d4,d5；r2=d6,d7,d8）
+      [9..11] = 平移（米）
+      [12..15]= 缩放/尾巴
+    上视基准面草图的实测值：旋转 (1,0,0)/(0,0,1)/(0,-1,0)、平移全 0；按 4 列
+    切会读到 `(1,0,0,0)`、`(0,1,0,-1)` 这种非正交行，算不了。
+    换算：sketch = model × R + t（行向量约定），所以 model = (sketch − t) × R⁻¹。
+    """
+    r = [mat16[0:3], mat16[3:6], mat16[6:9]]
+    t = [mat16[9] / MM, mat16[10] / MM, mat16[11] / MM]
+    det = (r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+           - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+           + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]))
+    if abs(det) < 1e-12:
+        raise SwError("COM_ERROR：草图变换矩阵不可逆")
+    inv = [
+        [(r[1][1] * r[2][2] - r[1][2] * r[2][1]) / det,
+         (r[0][2] * r[2][1] - r[0][1] * r[2][2]) / det,
+         (r[0][1] * r[1][2] - r[0][2] * r[1][1]) / det],
+        [(r[1][2] * r[2][0] - r[1][0] * r[2][2]) / det,
+         (r[0][0] * r[2][2] - r[0][2] * r[2][0]) / det,
+         (r[0][2] * r[1][0] - r[0][0] * r[1][2]) / det],
+        [(r[1][0] * r[2][1] - r[1][1] * r[2][0]) / det,
+         (r[0][1] * r[2][0] - r[0][0] * r[2][1]) / det,
+         (r[0][0] * r[1][1] - r[0][1] * r[1][0]) / det],
+    ]
+    out = []
+    for raw in pts_mm:
+        x, y, z = [float(v) for v in raw] + [0.0] * (3 - len(raw))
+        v = (x - t[0], y - t[1], z - t[2])
+        out.append([v[0] * inv[0][j] + v[1] * inv[1][j] + v[2] * inv[2][j]
+                    for j in range(3)])
+    return out
+
+
+def _sketch_normal(mat16):
+    """草图法向在模型空间的单位向量（旋转矩阵第 3 列 = 草图 Z 轴）。"""
+    n = (mat16[2], mat16[5], mat16[8])
+    ln = math.sqrt(sum(v * v for v in n)) or 1.0
+    return tuple(v / ln for v in n)
+
+
+def plane_on_curve(doc, curve: str = "", point_mm=None, reverse: bool = False) -> dict[str, Any]:
+    """过曲线上一点、垂直于该曲线的基准面（弹簧/螺纹的轮廓面）。
+
+    为什么要它：`sweep` 吃曲线时，**轮廓平面不垂直于路径起点，SW 会把轮廓
+    正交投影到法平面**，体积按 cosθ 缩水（2026-12-10 实测 V=626.57，理论
+    3997.53，比值正好 = cosθ）。有了这张面，Φ3 轮廓扫出来的 V=2248.45，
+    理论 2248.61，比值 0.9999。
+
+    ── 破案记录（别重复踩）────────────────────────────────────────────
+    1. `InsertRefPlane(2|512, ...)` 单引用（只有曲线）**永远返回 None**，
+       把 OptionOriginOnCurve 换到第 2/3 槽位也一样。曲线本身定不了一个面，
+       必须再给一个"曲线上的点"。
+    2. 真正的坑是 **选择标记**：`SelectByID2` 的 mark 就是引用槽位序号，
+       两个引用必须 mark=0 和 mark=1。全部用默认 mark=0 时，SW 认为两个引用
+       挤在第 1 槽，直接拒绝（三种约束组合、点/线/螺旋线、3 点定面全 None，
+       耗时都是 0.1 s，是这个特征）。mark 改对后一次成功。
+    3. 三点定面同理：三个点 mark=0/1/2，`(4,0,4,0,4,0)` 立刻出 `基准面1`。
+    4. 点要真在曲线上：这里现开一张 3D 草图放一个点（`EXTSKETCHPOINT`），
+       实测可被基准面约束引用。
+    """
+    _require_part(doc, "垂直曲线基准面")
+    curve = str(curve or "").strip()
+    if not curve:
+        raise SwError("BAD_REQUEST：plane_on_curve 要给 curve（曲线特征名，如螺旋线）")
+    if point_mm is None:
+        raise SwError("BAD_REQUEST：要给 point（曲线上的点，mm）—— 曲线自己定不出面")
+    px, py, pz = _point(point_mm)  # 米
+    sm = doc.SketchManager
+    try:
+        _value(sm, "Insert3DSketch", True)
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(f"COM_ERROR：进不了 3D 草图（{type(exc).__name__}: {exc}）") from exc
+    try:
+        sm.CreatePoint(px, py, pz)
+    except Exception as exc:  # noqa: BLE001
+        try:
+            _value(doc, "InsertSketch2", True)
+        except Exception:  # noqa: BLE001
+            pass
+        raise SwError(f"COM_ERROR：3D 草图画点失败（{exc}）") from exc
+    _value(doc, "InsertSketch2", True)  # 退出 3D 草图
+
+    _clear_selection(doc)
+    curve_kind = ""
+    for kind in ("REFERENCECURVES", "REFCURVE", "SKETCH"):
+        if select_by_id2(doc, curve, kind, append=False, mark=0):
+            curve_kind = kind
+            break
+    if not curve_kind:
+        raise SwError(f"SELECT_FAILED：选不中曲线 {curve!r}（REFERENCECURVES/REFCURVE/SKETCH 都试过）")
+    try:
+        point_ok = bool(doc.Extension.SelectByID2(
+            "", "EXTSKETCHPOINT", px, py, pz, True, 1, empty_dispatch(), 0))
+    except Exception as exc:  # noqa: BLE001
+        raise SwError(f"SELECT_FAILED：选不中曲线上的点（{exc}）") from exc
+    if not point_ok:
+        raise SwError(
+            "SELECT_FAILED：选不中 (%.4f, %.4f, %.4f) mm 处的草图点，"
+            "确认这个点确实落在曲线上" % (px / MM, py / MM, pz / MM))
+
+    # 2 = Perpendicular，4 = Coincident；引用靠 mark 0/1 对齐这两个槽位
+    feat = _value(doc.FeatureManager, "InsertRefPlane", 2, 0.0, 4, 0.0, 0, 0.0)
+    if feat is None:
+        raise SwError(
+            "REF_PLANE_FAILED：垂直基准面没建出来。两个引用必须一个 mark=0"
+            "（曲线）一个 mark=1（点），且点要在曲线上"
+        )
+    name = str(_value(feat, "Name"))
+    kind = ""
+    try:
+        kind = str(_value(feat, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        kind = ""
+    if kind and kind != "RefPlane":
+        rollback(doc, [name])
+        raise SwError(f"REF_PLANE_FAILED：建出来的不是基准面（{name} 类型 {kind}）")
+    return {
+        "op": "plane",
+        "mode": "perpendicular",
+        "base": curve,
+        "curveKind": curve_kind,
+        "name": name,
+        "type": kind,
+        "pointMm": [round(px / MM, 6), round(py / MM, 6), round(pz / MM, 6)],
+        "message": "基准面 %s：过 (%.3f, %.3f, %.3f) mm，垂直于 %s"
+                   % (name, px / MM, py / MM, pz / MM, curve),
     }
 
 
@@ -1193,9 +1372,8 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
     _require_part(doc, "草图")
     plane_name, plane_feat = _pick_plane(doc, on)
     _clear_selection(doc)
-    if not _select(plane_feat):
+    if not select_plane(doc, plane_name, plane_feat):
         raise SwError(f"COM_ERROR：选不中基准面 {plane_name!r}")
-    before = set(feature_names(doc))
     sm = doc.SketchManager
     try:
         _value(sm, "InsertSketch", True)
@@ -1213,38 +1391,53 @@ def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None)
         )
     projected = _project_entities(entities or [], plane_name)
     try:
+        mat16 = _sketch_matrix(sm)
+    except Exception:  # noqa: BLE001
+        mat16 = None
+    try:
         counts = _draw_entities(sm, projected)
     except SwError:
         try:
             _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里
         except Exception:  # noqa: BLE001
             pass
-        leftover = [n for n in feature_names(doc) if n not in before]
-        if leftover:  # 半成品草图不要留在树里
-            rollback(doc, leftover)
+        # 半成品草图不要留在树里（用 GetLastFeatureAdded，别读整棵树）
+        try:
+            junk = _value(doc.Extension, "GetLastFeatureAdded")
+            if junk is not None:
+                rollback(doc, [str(_value(junk, "Name"))])
+        except Exception:  # noqa: BLE001
+            pass
         raise
     _value(sm, "InsertSketch", True)
-    created = [n for n in feature_names(doc) if n not in before]
-    new_sketch = created[0] if created else ""
-    for candidate in created:
-        feat = find_feature(doc, candidate)
-        if feat is None:
-            continue
-        try:
-            if str(_value(feat, "GetTypeName2")) == "ProfileFeature":
-                new_sketch = candidate
-                break
-        except Exception:  # noqa: BLE001
-            continue
+    # 退出后直接问"最后加的特征是谁"，不再做前后树差集
+    # （螺旋线在场时一次 tree_items 实测 40–300 s）
+    new_sketch = ""
+    try:
+        feat = _value(doc.Extension, "GetLastFeatureAdded")
+        if feat is not None and str(_value(feat, "GetTypeName2")) == "ProfileFeature":
+            new_sketch = str(_value(feat, "Name"))
+    except Exception:  # noqa: BLE001
+        new_sketch = ""
     if not new_sketch:
-        raise SwError("COM_ERROR：草图退出后特征树里没看到新草图")
-    return {
+        raise SwError("COM_ERROR：草图退出后没拿到新草图特征（最后特征不是草图）")
+    result = {
         "op": "sketch",
         "on": plane_name,
         "name": new_sketch,
         "entities": counts,
         "segments": sum(counts.values()),
     }
+    if mat16:
+        # transform 是草图坐标系（16 double，m 单位）——螺旋线靠它算起点，
+        # originMm 是同一个原点换算成 mm，给人看。
+        result["transform"] = mat16
+        try:
+            origin = _sketch_to_model(mat16, [[0.0, 0.0, 0.0]])[0]
+            result["originMm"] = [round(v, 6) for v in origin]
+        except Exception:  # noqa: BLE001
+            pass
+    return result
 
 
 # ------------------------------------------------- 面上草图（sw_forge_sketch_face）
@@ -1337,18 +1530,19 @@ def _sketch_matrix(sm):
 def _model_to_sketch_local(mat16, pts_mm):
     """模型空间 mm 点 → 草图局部 mm 点。
 
-    矩阵本身用米（实测），点先除 MM 再乘；行向量约定：sketch = model × M。
-    （与 feature 包 _to_sketch_space 同款数学，实测过 top 面草图往返。）
+    矩阵本身用米，点先除 MM 再乘回去；行向量约定：sketch = model × R + t。
+    **布局按 `_sketch_to_model` 的实测结论**：[0..8] 是 3×3 旋转（行主序）、
+    [9..11] 是平移。早先按 4 列切（mat16[i*4:i*4+4]）读到的是错行，
+    平移还会被当成 1 米加到 X 上——2026-12-10 连下标 dump 后才改正。
     """
-    mx = [mat16[i * 4:(i * 4) + 4] for i in range(4)]
+    r = [mat16[0:3], mat16[3:6], mat16[6:9]]
+    t = [mat16[9], mat16[10], mat16[11]]
     out = []
     for raw in pts_mm:
         x, y, z = [float(v) for v in raw] + [0.0] * (3 - len(raw))
         x, y, z = x / MM, y / MM, z / MM
-        sx = x * mx[0][0] + y * mx[1][0] + z * mx[2][0] + mx[3][0]
-        sy = x * mx[0][1] + y * mx[1][1] + z * mx[2][1] + mx[3][1]
-        sz = x * mx[0][2] + y * mx[1][2] + z * mx[2][2] + mx[3][2]
-        out.append([sx * MM, sy * MM, sz * MM])
+        out.append([(x * r[0][j] + y * r[1][j] + z * r[2][j] + t[j]) * MM
+                    for j in range(3)])
     return out
 
 
@@ -1867,12 +2061,19 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                     explicit = [str(step.get("sketch"))]
                 created.append(loft(doc, profiles=list(explicit) or None))
             elif op == "plane":
-                created.append(ref_plane(
-                    doc,
-                    on=str(step.get("on", "front")),
-                    distance_mm=float(step.get("distance", 50.0)),
-                    flip=bool(step.get("flip", False)),
-                ))
+                if step.get("curve"):
+                    created.append(plane_on_curve(
+                        doc,
+                        curve=str(step.get("curve")),
+                        point_mm=step.get("point"),
+                    ))
+                else:
+                    created.append(ref_plane(
+                        doc,
+                        on=str(step.get("on", "front")),
+                        distance_mm=float(step.get("distance", 50.0)),
+                        flip=bool(step.get("flip", False)),
+                    ))
             elif op == "sweep":
                 created.append(sweep(
                     doc,

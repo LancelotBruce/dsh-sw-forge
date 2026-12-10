@@ -15,7 +15,13 @@
 ### 实测（本机 SW2024）
 - 直径 20 / 高 50 / 螺距 10 / `height_type=0` → `螺旋线/涡状线1`，类型 `Helix`，圈数算得 5。
 - 直径 30 / 螺距 8 / 4 圈 / `height_type=2` → 高 32.0，包围盒 Z 向 32.000 mm 吻合。
-- 单次调用 55–67 s；**螺旋线之后再建草图 278 s**（能成，就是慢）。
+- 单次调用 55–67 s；螺旋线之后再建草图原为 278 s，2026-12-10 修掉读树阻塞后降到 **0.05 s**。
+
+### 补充（2026-12-10 晚）
+- 回包新增 `startPointMm`：自建圆草图时用草图 `ModelToSketchTransform` 反算"起始角 0 那个点"的模型坐标。
+  实测 Φ20 在上视面 → `[10.0, 0.0, 0.0]`，直接喂 `sw_forge_ref_plane(curve=…, point=startPointMm)`
+  就能拿到垂直轮廓面（配合 `sweep` 即真弹簧/螺纹，V=2248.45 / 理论 2248.61）。
+- `sw_com.sketch()` 回包同时带 `transform`（16 double）与 `originMm`。
 
 ### 坑（写进 docstring 了）
 - **曲线件没有实体，`GetMassProperties2` 直接 `COM_NULL`**，别用 `geometry_snapshot` 验收，改用 `GetPartBox`。

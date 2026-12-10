@@ -345,10 +345,14 @@ export function makeFeatureTools({ call }) {
         const dims = Array.isArray(box)
           ? `，包围盒 ${box.map((n) => Number(n).toFixed(2)).join(' × ')} mm`
           : ''
+        const sp = Array.isArray(d.startPointMm)
+          ? `；起点 [${d.startPointMm.map((n) => Number(n).toFixed(2)).join(', ')}] mm` +
+            '（下一步 sw_forge_ref_plane(curve=特征名, point=起点) 拿垂直轮廓面）'
+          : ''
         return {
           text:
             `螺旋线「${d.feature}」（${d.featureType}）：高 ${d.heightMm} mm，` +
-            `螺距 ${d.pitchMm} mm，${d.revolutions} 圈，${d.clockwise ? '左旋' : '右旋'}${dims}`,
+            `螺距 ${d.pitchMm} mm，${d.revolutions} 圈，${d.clockwise ? '左旋' : '右旋'}${dims}${sp}`,
         }
       } catch (error) {
         return failure(error)

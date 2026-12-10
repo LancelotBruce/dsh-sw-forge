@@ -944,6 +944,10 @@ def feat_helix(args):
     taper_angle_deg: 锥度角（0=圆柱螺旋），默认 0
     taper_inward / taper_outward: 锥度方向，默认 False
 
+    返回里的 startPointMm 是螺旋线起点（模型坐标 mm），直接喂
+    `sw_forge_ref_plane(curve=<特征名>, point=startPointMm)` 就能拿到
+    垂直于曲线的轮廓面，再 sketch + sweep 就是真弹簧/螺纹。
+
     ── 2026-12-10 实测（本机 SW2024）────────────────────────────────────
     `IModelDoc2.InsertHelix(Reversed, Clockwise, TaperOutward, TaperInward,
     HeightType, Height, Pitch, Revolutions, StartAngle, TaperAngle)` 十个参数，
@@ -966,6 +970,7 @@ def feat_helix(args):
     diameter_mm = args.get("diameter_mm")
     plane = str(args.get("plane") or "front")
     sketch_name = args.get("sketch")
+    start_mm = None
 
     if diameter_mm not in (None, ""):
         d = float(diameter_mm)
@@ -974,6 +979,14 @@ def feat_helix(args):
         sk = sw_com.sketch(doc, on=plane, entities=[
             {"type": "circle", "center": [0, 0], "radius": d / 2.0}])
         sketch_name = sk["name"]
+        # 螺旋线从草图 X 轴（起始角 0）那个点长起——算出它的模型坐标，
+        # 下一步 `sw_forge_ref_plane(curve=…, point=startPointMm)` 正好要这个点。
+        if sk.get("transform"):
+            try:
+                start_mm = sw_com._sketch_to_model(
+                    sk["transform"], [[d / 2.0, 0.0, 0.0]])[0]
+            except Exception:  # noqa: BLE001
+                start_mm = None
     if not sketch_name:
         raise sw_com.SwError("BAD_REQUEST：给 sketch（已有草图名）或 diameter_mm（自建圆草图）")
 
@@ -1022,6 +1035,7 @@ def feat_helix(args):
         "taperAngleDeg": taper_deg,
         "feature": name,
         "featureType": kind,
+        "startPointMm": [round(v, 6) for v in start_mm] if start_mm else None,
         "partBoxMm": _part_box_mm(doc),
         "message": "螺旋线 %s 已建：高 %s mm，螺距 %s mm，%s 圈（%s）"
                    % (name, round(height_m / MM, 4), round(pitch_m / MM, 4),

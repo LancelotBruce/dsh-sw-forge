@@ -14,7 +14,7 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 
 | `sw_feat_draft` | 拔模（angle_deg × neutral × faces），InsertMultiFaceDraft 双 mark 选择 | ✅ 已验证 |
 | `sw_feat_pattern` | 线性 / 圆周阵列（方向/轴自动推导，`feature` 指定母特征） | ✅ 已验证 |
 | `sw_feat_hole_wizard` | 在 front 平面打圆孔（草图圆 + 切除，非标准件特征） | ✅ 已验证 |
-| `sw_feat_helix` | 螺旋线/涡状线（曲线件）：`diameter_mm`+`plane` 自动画圆，或给 `sketch`；高/螺距/圈数按 `height_type` 取两个 | ✅ op 级已验证（包围盒 Z 向吻合） |
+| `sw_feat_helix` | 螺旋线/涡状线（曲线件）：`diameter_mm`+`plane` 自动画圆，或给 `sketch`；高/螺距/圈数按 `height_type` 取两个；回包 `startPointMm` 可直接喂 `sw_forge_ref_plane` 取垂直轮廓面 | ✅ op 级已验证（包围盒 Z 向吻合；起点回读 (10,0,0)） |
 | `sw_feat_edit_feature` | 编辑已有特征（radius / width）+ 重建 | ⚠️ 受限：本桥下写入不持久，见下 |
 
 ## 使用顺序

@@ -91,29 +91,55 @@ export function makeSketchTool({ call }) {
 export function makePlaneTool({ call }) {
   return defineTool({
     name: 'sw_forge_ref_plane',
-    description: '在标准基准面上偏移出一个平行的新基准面（给放样做第二轮廓、或在任意高度开草图）。',
+    description:
+      '建基准面，两种模式：① 偏移（on + distance_mm）在标准基准面前后开出平行面，给放样第二轮廓或任意高度开草图；'
+      + '② 垂直曲线（curve + point）过曲线上一点且垂直于该曲线，弹簧/螺纹的轮廓面就靠它——'
+      + '扫掠吃曲线时轮廓面不垂直，SW 会把轮廓投影到法平面，体积按 cos 缩水。',
     parameters: {
       type: 'object',
       properties: {
         on: {
           type: 'string',
           enum: ['front', 'top', 'right'],
-          description: '基准面，默认 front',
+          description: '① 偏移模式：基准面，默认 front',
         },
         distance_mm: {
           type: 'number',
-          description: '偏移距离 mm，方向按基准面法向，负数反向；不能为 0',
+          description: '① 偏移模式：偏移距离 mm，方向按基准面法向，负数反向；不能为 0',
         },
-        flip: { type: 'boolean', description: '等价于取反 distance_mm，默认 false' },
+        flip: { type: 'boolean', description: '① 偏移模式：等价于取反 distance_mm，默认 false' },
+        curve: {
+          type: 'string',
+          description: '② 垂直曲线模式：曲线特征名（如 螺旋线/涡状线1）',
+        },
+        point: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '② 垂直曲线模式：曲线上的点 [x,y,z] mm（螺旋线起点可用 sw_feat_helix 回的 startPointMm）',
+        },
         doc: { type: 'string', description: '目标文档名或路径，留空用当前活动文档' },
       },
-      required: ['distance_mm'],
+      required: [],
       additionalProperties: false,
     },
     output: textOnly,
     timeoutMs: 60_000,
     async execute(args, exec) {
+      const curve = String(args.curve || '').trim()
       try {
+        if (curve) {
+          if (!Array.isArray(args.point) || args.point.length !== 3) {
+            return failure(new Error('垂直曲线模式要给 point（曲线上的点 [x,y,z] mm）'))
+          }
+          const d = await call('plane', args, exec)
+          const [x, y, z] = d.pointMm || []
+          return { text: `垂直基准面: ${d.name}（过 [${x}, ${y}, ${z}] mm，垂直于 ${d.base}）` }
+        }
+        if (args.distance_mm === undefined) {
+          return failure(new Error('要么给 on + distance_mm（偏移），要么给 curve + point（垂直曲线）'))
+        }
         const d = await call('plane', args, exec)
         const sign = d.distanceMm >= 0 ? '+' : ''
         return { text: `偏移基准面: ${d.name}（基于 ${d.base}，${sign}${d.distanceMm} mm）` }
