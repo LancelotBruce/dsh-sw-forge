@@ -103,7 +103,21 @@
   参数个数只能靠"逐个数消融"试出来（本轮对 `FeatureBossThicken` / `InsertSewRefSurface` /
   `SelectByRay` 都用了这个方法）。
 
+### 修复（2026-12-10 第五次增补：选择层配方收敛）
+- **空 Callout 的配方从三处收成一处**：`ops_assembly._empty_callout()` 与
+  `ops_feature._null_dispatch()` 现在都直接转发 `sw_com.empty_dispatch()`，各自不再建本地缓存。
+  此前同一份"必须是空 DISPATCH"的结论在三个文件里各写一遍，谁改了谁没改全靠记性；`surface` 包当年
+  就是漏改的那个（用 `VT_EMPTY` 还写着"已验证"）。
+- 顺手清掉 `ops_feature.py` 里因此不再使用的 `import pythoncom` / `from win32com.client import VARIANT`。
+
+### 实测（2026-12-10 第五次增补）
+- `_select_face(face, append)`（feature 包）旧实现把 `append` 写死成 `False`，多面特征（拔模这类）逐次
+  选择会把前一张面覆盖掉。改成透传后，在同一块 60×40×10 板上连续选两面：
+  `append=False` → 选择计数 **1**，第二面 `append=True` → 计数 **2**，`ClearSelection2(True)` 后归 **0**。
+  说明追加语义在 face 对象上确实生效（不是只对 `SelectByID2` 有效）。
+
 ### 修复
+
 - `open` 回包补 `op: "open"`，与其它 op 对齐（此前调用方读 `op` 拿到 null）。
 - `registry.defineTool` 给每个 camelCase 参数自动补一个 snake 别名（`readOnly` → `read_only`），并在
   `execute` 前折算回原名；五个包各自一份 registry 都补了。
