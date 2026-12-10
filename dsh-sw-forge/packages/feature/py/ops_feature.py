@@ -474,6 +474,150 @@ def feat_shell(args):
     }
 
 
+# ------------------------------------------------------------ 操作：拔模
+
+# 方向别名 → 法向（模型空间单位向量）。只为"挑面"，不代表 SW 基准面朝向。
+FACE_DIRS = {
+    "bottom": (0.0, 0.0, -1.0),
+    "top": (0.0, 0.0, 1.0),
+    "front": (0.0, -1.0, 0.0),
+    "back": (0.0, 1.0, 0.0),
+    "left": (-1.0, 0.0, 0.0),
+    "right": (1.0, 0.0, 0.0),
+}
+
+
+def _face_by_dir(doc, alias):
+    """按方向别名挑面积最大的那张面。"""
+    d = FACE_DIRS.get(str(alias))
+    if d is None:
+        raise sw_com.SwError(
+            "BAD_REQUEST：不认的面方向 %s（可用 %s）" % (alias, "/".join(FACE_DIRS)))
+    faces = _body_faces(doc)
+    if not faces:
+        raise sw_com.SwError("NO_FACE：活动文档里没有可枚举的面（先有实体）")
+    cand = [f for f in faces if sum(f["normal"][i] * d[i] for i in range(3)) > 0.9]
+    if not cand:
+        raise sw_com.SwError("NO_FACE：没有法向朝 %s 的面" % alias)
+    cand.sort(key=lambda f: -f["area_mm2"])
+    return cand[0]
+
+
+def _draft_faces(doc, spec):
+    """要拔模的面：vertical / all / 方向别名列表 / [{point_mm, normal}]。"""
+    if isinstance(spec, str):
+        low = spec.strip().lower()
+        if low == "vertical":
+            faces = [f for f in _body_faces(doc) if abs(f["normal"][2]) < 0.1]
+            if not faces:
+                raise sw_com.SwError("NO_FACE：没有竖直方向的面可拔模")
+            return faces
+        if low == "all":
+            faces = _body_faces(doc)
+            if not faces:
+                raise sw_com.SwError("NO_FACE：活动文档里没有可枚举的面")
+            return faces
+        return [_face_by_dir(doc, low)]
+    out = []
+    for item in list(spec):
+        if isinstance(item, str):
+            out.append(_face_by_dir(doc, item))
+            continue
+        face, err = _find_face(doc, item.get("point_mm"), item.get("normal"))
+        if face is None:
+            raise sw_com.SwError(err or "NO_FACE")
+        out.append(face)
+    if not out:
+        raise sw_com.SwError("BAD_REQUEST：faces 为空")
+    return out
+
+
+def feat_draft(args):
+    """拔模（中性面拔模）。args:
+    angle_deg: 拔模角（度，必填）
+    neutral: 中性面，方向别名 bottom（默认）/ top / front / back / left / right
+    faces: 要拔模的面，vertical（默认，所有竖直侧面）/ all / 方向别名列表 /
+           [{point_mm:[x,y,z], normal:[nx,ny,nz]}]
+    flip: 翻转拔模方向，默认 false
+    prop_type: swDraftPropertyType_e，默认 1（中性面拔模）
+
+    ── 2026-12-10 实测配方（60×40×10 板，底面中性 + 4 侧面 10°）────────────
+    1. 底面 `Select2(False, mark=1)`，四个侧面 `Select2(True, mark=2)`
+       （选择计数 1→2→3→4→5）；`_select_face(append=True)` 的追加语义在同一批
+       面对象上验证有效。
+    2. `FeatureManager.InsertMultiFaceDraft(rad(angle), flip, False, 1, False, False)`
+       → 特征 `拔模1`（类型 `Draft`）。
+    3. 结果：V 24000 → 25804.72 mm³，bbox 60×40×10 → 63.53×43.53×10；
+       单边外扩 1.7633 mm = 10·tan(10°)，与解析值完全吻合。
+    **关键坑**：选完面之后**不能读特征树**（`tree_items` 会阻塞 100 s+，拔模调用
+    根本发不出去）；必须先选面、立刻调用，读完体积/树放到调用之后。这就是
+    12-10 前两轮"拔模不产特征"的真实原因。
+    """
+    doc = _target_doc(_sw(args), args)
+    angle_deg = float(_need(args, "angle_deg"))
+    neutral = str(args.get("neutral") or "bottom")
+    faces_spec = args.get("faces") or "vertical"
+    flip = bool(args.get("flip", False))
+    prop_type = int(args.get("prop_type", 1))
+
+    # 面对象全部在"选面之前"取好；FeatureManager 也在选面之前拿。
+    nf = _face_by_dir(doc, neutral)
+    targets = _draft_faces(doc, faces_spec)
+    fm = doc.FeatureManager
+
+    _clear_selection(doc)
+    if not nf["face"].Select2(False, 1):
+        raise sw_com.SwError("SELECT_FAILED：中性面（%s）选不上" % neutral)
+    for f in targets:
+        if not f["face"].Select2(True, 2):
+            raise sw_com.SwError("SELECT_FAILED：要拔模的面选不上（法向 %s）" % (f["normal"],))
+    try:
+        selected = int(sw_com._value(doc.SelectionManager, "GetSelectedObjectCount2", -1) or 0)
+    except Exception:  # noqa: BLE001
+        selected = None
+
+    # 立刻调用——中间不要读特征树（见 docstring 的"关键坑"）。
+    r = fm.InsertMultiFaceDraft(math.radians(angle_deg), flip, False, prop_type, False, False)
+    if r is None:
+        raise sw_com.SwError(
+            "DRAFT_FAILED：InsertMultiFaceDraft 返回空（%s°，prop_type=%d，选中 %s）"
+            % (angle_deg, prop_type, selected))
+
+    name = ""
+    try:
+        name = str(r.Name or "")
+    except Exception:  # noqa: BLE001
+        name = ""
+
+    snap = sw_com.geometry_snapshot(doc)
+    kinds = {}
+    if name:
+        # 用 core 的 tree_items（已验证稳定）；本包 _tree_items 在拔模之后偶发取不到名字。
+        for n, k, _f in sw_com.tree_items(doc):
+            if str(n).strip() == name.strip():
+                kinds[n] = k
+    if name and kinds.get(name, "") not in ("Draft", ""):
+        raise sw_com.SwError("DRAFT_FAILED：建出的特征 %s 类型是 %s，不是拔模"
+                             % (name, kinds.get(name)))
+
+    return {
+        "ok": True,
+        "op": "draft",
+        "angleDeg": angle_deg,
+        "neutral": neutral,
+        "flip": flip,
+        "propType": prop_type,
+        "selected": selected,
+        "facesDrafted": len(targets),
+        "feature": name,
+        "featureType": kinds.get(name),
+        "volumeMm3": snap.get("volume_mm3"),
+        "bboxMm": snap.get("bbox"),
+        "message": "拔模 %s° 已做：中性面 %s，%d 张面，特征 %s"
+                   % (angle_deg, neutral, len(targets), name or "?"),
+    }
+
+
 # ------------------------------------------------------------ 操作：阵列
 
 def feat_pattern(args):
@@ -816,6 +960,7 @@ OPS = {
     "feat_fillet": feat_fillet,
     "feat_chamfer": feat_chamfer,
     "feat_shell": feat_shell,
+    "feat_draft": feat_draft,
     "feat_pattern": feat_pattern,
     "feat_hole": feat_hole,
     "feat_edit": feat_edit,

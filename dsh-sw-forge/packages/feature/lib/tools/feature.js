@@ -165,6 +165,49 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- draft
+  tools.push(defineTool({
+    name: 'sw_feat_draft',
+    description: '拔模：给一组面一个角度，把侧面做成斜面（中性面不动）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        angle_deg: { type: 'number', description: '拔模角，度' },
+        neutral: {
+          type: 'string',
+          enum: ['bottom', 'top', 'front', 'back', 'left', 'right'],
+          description: '中性面（不动的基准面），默认 bottom',
+        },
+        faces: {
+          type: 'string',
+          description: '要拔模的面：vertical（默认，所有竖直侧面）/ all / 方向别名 bottom|top|front|back|left|right',
+        },
+        flip: { type: 'boolean', description: '翻转拔模方向，默认 false' },
+        prop_type: { type: 'number', description: 'swDraftPropertyType_e，默认 1（中性面拔模）' },
+        ...docProp,
+      },
+      required: ['angle_deg'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 90_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_draft', args, exec)
+        const box = d.bboxMm
+        const dims = box && Array.isArray(box.size_mm)
+          ? `，包围盒 ${box.size_mm.map((n) => Number(n).toFixed(2)).join(' × ')} mm`
+          : ''
+        const vol = typeof d.volumeMm3 === 'number' ? `，体积 ${d.volumeMm3.toFixed(2)} mm³` : ''
+        return {
+          text: `拔模 ${d.angleDeg}°：特征「${d.feature}」（${d.featureType}），${d.facesDrafted} 张面，中性面 ${d.neutral}${vol}${dims}`,
+        }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   // ------------------------------------------------------------- pattern
   tools.push(defineTool({
     name: 'sw_feat_pattern',
