@@ -580,6 +580,24 @@ def dimension(args):
 
 
 @op
+def plane(args):
+    """在标准基准面上偏移出一个平行新基准面。
+
+    用途：loft 的两张轮廓必须不共面，但只有 front/top/right 三个标准面时，
+    第二张轮廓没地方画。先在 front 前 offset 50 mm 建一张面，再 `sketch(on="基准面1")`。
+    """
+    sw = _sw(args)
+    doc = _target_doc(sw, args)
+    distance = args.get("distance_mm", args.get("distance", 50.0))
+    return sw_com.ref_plane(
+        doc,
+        on=str(args.get("on") or "front"),
+        distance_mm=float(distance),
+        flip=bool(args.get("flip", False)),
+    )
+
+
+@op
 def sketch_face(args):
     """在实体面上画草图（0.5.0 新增，对应补齐清单 2.1）。
 

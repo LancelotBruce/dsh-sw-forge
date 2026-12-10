@@ -1142,6 +1142,52 @@ def _draw_entities(sm, entities: list[dict[str, Any]]) -> dict[str, int]:
     return counts
 
 
+def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = False) -> dict[str, Any]:
+    """在标准基准面上偏移出一个平行新基准面。
+
+    `on` 认 front/top/right 或已存在基准面的名字（`_pick_plane` 同一套）。
+    偏移量单位 mm，`flip=true` 取反方向。
+
+    纪律：`before` 必须在选中之前取——选完对象再读特征树会长时间阻塞
+    （拔模 2026-12-10 实测 100 s+），InsertRefPlane 会被饿死。
+    约束常量 8 = swRefPlaneReferenceConstraint_Distance，距离单位是米。
+    """
+    _require_part(doc, "基准面")
+    plane_name, plane_feat = _pick_plane(doc, on)
+    before = set(feature_names(doc))
+    _clear_selection(doc)
+    if not _select(plane_feat):
+        raise SwError(f"COM_ERROR：选不中基准面 {plane_name!r}")
+    dist = float(distance_mm) * MM
+    if flip:
+        dist = -dist
+    if abs(dist) < 1e-12:
+        raise SwError("BAD_REQUEST：偏移距离不能为 0")
+    feat = _value(doc.FeatureManager, "InsertRefPlane", 8, dist, 0, 0.0, 0, 0.0)
+    if feat is None:
+        raise SwError(
+            "REF_PLANE_FAILED：SolidWorks 没建出偏移基准面。"
+            "检查基准面是否真被选中、距离是否非 0"
+        )
+    name = str(_value(feat, "Name"))
+    kind = ""
+    try:
+        kind = str(_value(feat, "GetTypeName2"))
+    except Exception:  # noqa: BLE001
+        kind = ""
+    if kind and kind != "RefPlane":
+        rollback(doc, [name])
+        raise SwError(f"REF_PLANE_FAILED：建出来的不是基准面（{name} 类型 {kind}）")
+    return {
+        "op": "plane",
+        "base": plane_name,
+        "name": name,
+        "type": kind,
+        "distanceMm": float(distance_mm) * (-1 if flip else 1),
+        "newFeatures": [n for n in feature_names(doc) if n not in before],
+    }
+
+
 def sketch(doc, on: str = "front", entities: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """在基准面上画草图并退出草图（退出后草图是选中态，直接可以拉伸）。"""
     _require_part(doc, "草图")
@@ -1799,6 +1845,13 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
                 if not explicit and step.get("sketch"):
                     explicit = [str(step.get("sketch"))]
                 created.append(loft(doc, profiles=list(explicit) or None))
+            elif op == "plane":
+                created.append(ref_plane(
+                    doc,
+                    on=str(step.get("on", "front")),
+                    distance_mm=float(step.get("distance", 50.0)),
+                    flip=bool(step.get("flip", False)),
+                ))
             elif op == "sweep":
                 created.append(sweep(
                     doc,
@@ -1808,7 +1861,7 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
             else:
                 raise SwError(
                     f"BAD_REQUEST：第 {index} 步的 op={op!r} 还不支持"
-                    "（本版支持 sketch / extrude / cut / revolve / loft / sweep）"
+                    "（本版支持 sketch / plane / extrude / cut / revolve / loft / sweep）"
                 )
             created[-1]["step"] = index
     except SwError as exc:
