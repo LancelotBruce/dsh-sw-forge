@@ -345,6 +345,186 @@ def _selection_count(doc):
         return -1
 
 
+# ------------------------------------------------------------ 实体面选择
+#
+# 2026-12-11 实机摸出来的硬约束，改这段前先读：
+#  1. `Component2.GetBodies2(BodyType)` 只吃 **1 个**参数（不是 IPartDoc 那版
+#     的 BodyType + VisibleOnly），多传一个立刻 -2147352562「无效的参数数目」。
+#  2. Face2 是 RTTI=0 的双接口对象，pywin32 的 CDispatch 调 GetSurface /
+#     GetNextFace / Select2 会报 -2147352573「找不到成员」。必须自己按名字取
+#     dispid 再 IDispatch::Invoke；Invoke 回来的是**裸 PyIDispatch**，要再
+#     Dispatch() 包一层，之后 Surface 的属性才能直接读。
+#  3. `face.Select2(append, mark)` 的 **mark 必须给 0**，非 0 静默返回 False。
+#  4. **干涉检查会污染选择状态**：同一文档里跑过 interference 之后再 Select2
+#     全部返回 False。"先查干涉再建配合"的顺序不成立，得各自单独跑。
+#  5. PlaneParams 的法向是曲面参数化法向，侧面基准点的 z 可能和顶面一样。
+#     找水平端面必须先用 |nz|≈1 过滤，再比高度，不能直接按 point.z 取极值。
+
+_FACE_CACHE = {}
+
+
+def _as_dispatch(obj):
+    """IDispatch::Invoke 的返回值是裸 PyIDispatch，包回 CDispatch 才能按名字调。"""
+    if type(obj).__name__ == "PyIDispatch":
+        try:
+            import win32com.client
+            return win32com.client.Dispatch(obj)
+        except Exception:  # noqa: BLE001
+            return obj
+    return obj
+
+
+def _olectl(obj):
+    ole = getattr(obj, "_oleobj_", None)
+    if ole is None and type(obj).__name__ == "PyIDispatch":
+        ole = obj
+    return ole
+
+
+def _face_call(face, name, *args):
+    """Face2 / IEntity 的方法与属性统一入口（绕开 pywin32 的成员解析）。"""
+    ole = _olectl(face)
+    if ole is None:
+        raise sw_com.SwError("COM_NULL：面对象没有 IDispatch（%s）" % type(face).__name__)
+    try:
+        dispid = ole.GetIDsOfNames(name)
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("COM_ERROR：面接口没有成员 %s（%s）" % (name, exc))
+    got = ole.Invoke(dispid, 0, pythoncom.DISPATCH_METHOD, True, *args)
+    raw = got[0] if isinstance(got, tuple) and got else got
+    return _as_dispatch(raw)
+
+
+def _face_geometry(face):
+    """把面读成 {kind, radiusMm, axis, normal, pointMm}（零件坐标系、mm）。"""
+    surf = _face_call(face, "GetSurface")
+    info = {"kind": "other"}
+    if surf is None:
+        return info
+    try:
+        if surf.IsCylinder:
+            p = surf.CylinderParams
+            return {
+                "kind": "cylinder",
+                "pointMm": [round(float(v) * MM, 4) for v in p[0:3]],
+                "axis": [round(float(v), 6) for v in p[3:6]],
+                "radiusMm": round(float(p[6]) * MM, 4),
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        if surf.IsPlane:
+            p = surf.PlaneParams
+            return {
+                "kind": "plane",
+                "normal": [round(float(v), 6) for v in p[0:3]],
+                "pointMm": [round(float(v) * MM, 4) for v in p[3:6]],
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return info
+
+
+def _component_faces(comp, cache=True):
+    """组件内所有实体面。命中缓存直接复用——重复枚举会让上一批 face 指针失效。"""
+    key = id(comp)
+    if cache and key in _FACE_CACHE:
+        return _FACE_CACHE[key]
+    try:
+        bodies = comp.GetBodies2(0)
+    except Exception:  # noqa: BLE001
+        bodies = comp.GetBodies(0)
+    faces = []
+    for body in (bodies or ()):
+        face = body.GetFirstFace()
+        guard = 0
+        while face is not None and guard < 2000:
+            guard += 1
+            faces.append(face)
+            face = _face_call(face, "GetNextFace")
+    if cache:
+        _FACE_CACHE[key] = faces
+    return faces
+
+
+def _direction_match(got, want, tol=0.02):
+    """方向向量比较，允许反向（圆柱轴朝哪头无所谓）。"""
+    if not want:
+        return True
+    want = [float(x) for x in want]
+    norm = math.sqrt(sum(v * v for v in want)) or 1.0
+    want = [v / norm for v in want]
+    got = [float(x) for x in got] or [0.0, 0.0, 0.0]
+    same = all(abs(a - b) < tol for a, b in zip(got, want))
+    anti = all(abs(a + b) < tol for a, b in zip(got, want))
+    return same or anti
+
+
+def _match_faces(comp, spec):
+    """按几何谓词在组件里挑一个面。
+
+    spec 可用键（都可省）：
+      kind         cylinder / plane
+      radiusMm     圆柱半径，容差 0.05
+      axis         圆柱轴向 [x,y,z]（允许反向）
+      normal       平面法向 [x,y,z]（允许反向）
+      horizontal   true 只认 |nz|≈1 的平面（找端面用，别拿侧面凑数）
+      pick         first / min_z / max_z / min_radius / max_radius
+    """
+    spec = spec or {}
+    kind = str(spec.get("kind") or "").strip().lower()
+    radius = spec.get("radiusMm", spec.get("radius_mm"))
+    horizontal = bool(spec.get("horizontal", False))
+    axis = spec.get("axis")
+    normal = spec.get("normal")
+    pick = str(spec.get("pick") or "first").strip().lower()
+
+    rows = []
+    for face in _component_faces(comp):
+        geo = _face_geometry(face)
+        if kind and geo.get("kind") != kind:
+            continue
+        if radius is not None:
+            if geo.get("kind") != "cylinder":
+                continue
+            if abs(float(geo["radiusMm"]) - float(radius)) > 0.05:
+                continue
+        if horizontal and geo.get("kind") == "plane" and abs(geo["normal"][2]) < 0.99:
+            continue
+        if axis and not _direction_match(geo.get("axis") or [], axis):
+            continue
+        if normal and not _direction_match(geo.get("normal") or [], normal):
+            continue
+        rows.append((face, geo))
+
+    if not rows:
+        raise sw_com.SwError(
+            "FACE_NOT_FOUND：组件 %s 里没有符合 %s 的面（枚举到 %d 个）"
+            % (_comp_name(comp), spec, len(_component_faces(comp)))
+        )
+    if len(rows) == 1 or pick == "first":
+        return rows[0]
+    if pick == "min_z":
+        return min(rows, key=lambda t: t[1]["pointMm"][2])
+    if pick == "max_z":
+        return max(rows, key=lambda t: t[1]["pointMm"][2])
+    if pick == "min_radius":
+        return min(rows, key=lambda t: t[1].get("radiusMm") or 0)
+    if pick == "max_radius":
+        return max(rows, key=lambda t: t[1].get("radiusMm") or 0)
+    raise sw_com.SwError(
+        "BAD_REQUEST：pick=%s 不支持（first/min_z/max_z/min_radius/max_radius）" % pick)
+
+
+def _select_face(face, append):
+    """选中组件内的实体面。mark 必须给 0，非 0 会静默返回 False。"""
+    return bool(_face_call(face, "Select2", bool(append), 0))
+
+
+def _drop_face_cache():
+    _FACE_CACHE.clear()
+
+
 def _mate(doc, args):
     """在两个组件的基准面之间建配合（v1 只认基准面）。
 
@@ -393,7 +573,11 @@ def _mate(doc, args):
             raise sw_com.SwError(
                 "BAD_REQUEST：找不到组件 %r（当前：%s）" % (wanted, ", ".join(names))
             )
-        chosen.append((hit[0], str(side.get("plane") or side.get("face") or "front")))
+        # side 里给的是 {"face": {...}} 就走实体面，给 plane 才走基准面。
+        if isinstance(side.get("face"), dict):
+            chosen.append((hit[0], ("face", side["face"])))
+        else:
+            chosen.append((hit[0], ("plane", str(side.get("plane") or "front"))))
     if _comp_name(chosen[0][0]) == _comp_name(chosen[1][0]):
         raise sw_com.SwError("BAD_REQUEST：a 与 b 指向同一个组件，配合至少需要两个组件")
 
@@ -408,8 +592,23 @@ def _mate(doc, args):
     except Exception:  # noqa: BLE001
         pass
     refs = []
-    for index, (comp, plane) in enumerate(chosen):
-        ref = _plane_ref(doc, comp, plane)
+    _drop_face_cache()  # 每次建配合前重扫，配合求解后几何会变，旧 face 指针不可靠
+    for index, (comp, sel) in enumerate(chosen):
+        if sel[0] == "face":
+            face, geo = _match_faces(comp, sel[1])
+            ok = _select_face(face, index > 0)
+            if geo.get("kind") == "cylinder":
+                refs.append("%s 圆柱面 r=%.2f" % (_comp_name(comp), geo["radiusMm"]))
+            else:
+                refs.append("%s 平面 z=%.2f" % (_comp_name(comp), geo["pointMm"][2]))
+            if not ok:
+                raise sw_com.SwError(
+                    "SELECT_FAILED：选不中组件 %s 的面（%s）。常见原因：这一批面"
+                    "来自更早一次枚举（已失效），或文档刚跑过干涉检查"
+                    % (_comp_name(comp), geo)
+                )
+            continue
+        ref = _plane_ref(doc, comp, sel[1])
         refs.append(ref)
         ok = False
         try:
@@ -453,6 +652,7 @@ def _mate(doc, args):
         attempts.append("doc-15: ok")
 
     mates_after = _mate_count(doc)
+    _drop_face_cache()  # 配合已求解、组件位姿变了，这一批 face 指针作废
     try:
         doc.ClearSelection2(True)
     except Exception:  # noqa: BLE001
@@ -471,7 +671,7 @@ def _mate(doc, args):
     except Exception:  # noqa: BLE001
         mate_name = ""
     after = {}
-    for side, (comp, _plane) in zip(("a", "b"), chosen):
+    for side, (comp, _sel) in zip(("a", "b"), chosen):
         after[side] = _comp_position(comp)
     return {
         "action": "mate",

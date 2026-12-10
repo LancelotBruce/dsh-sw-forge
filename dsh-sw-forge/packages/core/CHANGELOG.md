@@ -14,6 +14,50 @@
 
 ---
 
+## [未发布] - 2026-12-11（装配实体面配合 + G17）
+### 新增（`assembly` 的 mate 支持实体面，2026-12-11）
+`mate` 的 a / b 现在除了 `plane`（组件内基准面）还能写 `face`，按几何谓词在组件里挑实体面：
+
+```json
+{"component": "bolt-1", "face": {"kind": "cylinder", "radiusMm": 5.0}}
+{"component": "plate-1", "face": {"kind": "plane", "horizontal": true, "pick": "max_z"}}
+```
+
+- 谓词：`kind`(cylinder/plane) / `radiusMm`(容差 0.05) / `axis` / `normal`（方向允许反向）/
+  `horizontal`(只认 |nz|≈1) / `pick`(first/min_z/max_z/min_radius/max_radius)。
+- 同轴心配圆柱面，面重合配水平端面。找端面时 `horizontal: true` 必须给——
+  `PlaneParams` 的法向是曲面参数化法向，侧面的基准点 z 可能和顶面一样，只按
+  `point.z` 取极值会把侧面当顶面（这个坑在 P4 探针里踩过一次）。
+- `_FACE_CACHE` 按组件缓存面对象：重复枚举会让上一批 face 指针失效；
+  每次建配合前 `_drop_face_cache()` 重扫，配合求解后再清一次。
+
+**三条 COM 硬约束（都是实机踩出来的，改这段前必读）**：
+
+1. `Component2.GetBodies2(BodyType)` 只吃 **1 个**参数（不是 `IPartDoc` 那版的
+   BodyType + VisibleOnly），多传一个立刻 -2147352562「无效的参数数目」。
+2. `Face2` 是 RTTI=0 的双接口对象，pywin32 的 CDispatch 调 `GetSurface` /
+   `GetNextFace` / `Select2` 一律 -2147352573「找不到成员」。必须自己取 dispid 再
+   `IDispatch::Invoke`；Invoke 回来的是**裸 PyIDispatch**，要再 `Dispatch()` 包一层，
+   之后 `CylinderParams`(7 元组) / `PlaneParams`(6 元组) 才能直接属性读。
+3. `face.Select2(append, mark)` 的 **mark 必须给 0**，非 0 静默返回 False。
+
+**另一个行为陷阱**：同一文档里跑过 `interference` 之后再 `face.Select2` 会全部返回
+False（选择状态被干涉检查污染）。所以"先查干涉建配合"的顺序不成立，负样本和正样本
+必须分在两个装配里做——G17 就是这么排的。
+
+### 新增（G17 装配金样本）
+`G17_assembly_bolt_plate`：轴 Ø10×20 + 环板 外Ø30/内Ø10.5×20（两个同心圆一次拉伸，
+避开打孔时再走一遍面选择）。断言五条：两个配合都落树、选面数各为 2、端面间隙 0.000、
+板被从 (20,0,30) 拉回轴线、装配后干涉 0；另带负样本（板偏 8 mm 应报 1 处 ~1374 mm³）。
+实测 12.2 s 单例、全量 17/17 PASS 95.2 s。
+
+### 修正
+- `g17` builder 里 `NewDocument` 出来的零件文档不一定是 ActiveDoc（会话遗留文档会抢活动位），
+  `sketch` 的 SelectByID2 因此选不中基准面——统一在建模前 `_activate_doc`。
+- 存盘后文档标题会变成文件名，`CloseDoc` 要重新取标题，否则遗留文档。
+
+---
+
 ## [未发布] - 2026-12-10（重启后验收 + 参数写法兼容）
 ### 新增（DFM 工艺自检，2026-12-10）
 `sw_forge_dfm_review` / `sw_forge_dfm_profiles` 两个工具，桥侧 op `dfm_review` / `dfm_profiles`。

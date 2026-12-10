@@ -3,8 +3,12 @@
  *
  * sw_forge_assembly 的 action：
  *   list / insert / fix / float —— 组件账
- *   mate —— 装配配合（2026-12-10 落地，v1 只支持“两个组件内基准面”）
- * 配合靠组件内基准面名（前视/上视/右视），不是实体面；面/边选择留给后续。
+ *   mate —— 装配配合（2026-12-10 落地基准面；2026-12-11 补实体面）
+ *
+ * mate 的两个对象可各写 plane（组件内基准面：前视/上视/右视）或 face
+ * （实体面：按 kind/radiusMm/horizontal/pick 这些几何谓词筛）。同轴心配圆柱面，
+ * 面重合配水平端面。别在同一次调用里把基准面和实体面混着用——两条选择路径
+ * 分别走 SelectByID2 和 face.Select2，混用容易只选中一个。
  */
 
 import { defineTool } from '../registry.js'
@@ -27,7 +31,7 @@ export function makeAssemblyTools({ call }) {
         action: {
           type: 'string',
           enum: ['list', 'insert', 'fix', 'float', 'mate'],
-          description: '要做什么，默认 list；mate=建配合（v1 只支持两个组件的基准面之间）',
+          description: '要做什么，默认 list；mate=建配合（对象支持基准面或实体面）',
         },
         path: { type: 'string', description: 'insert 时必填：零件/子装配的绝对路径' },
         x: { type: 'number', description: 'insert 的期望 X（mm）' },
@@ -48,12 +52,40 @@ export function makeAssemblyTools({ call }) {
         a: {
           type: 'object',
           additionalProperties: false,
-          description: 'mate 的第一个对象',
+          description: 'mate 的第一个对象。plane 走基准面，face 走实体面（二选一）',
           properties: {
             component: { type: 'string', description: '组件名（Name2 全名或零件名前缀）' },
             plane: {
               type: 'string',
               description: '该组件内的基准面：front/top/right，或中文全名 前视基准面/上视基准面/右视基准面',
+            },
+            face: {
+              type: 'object',
+              additionalProperties: false,
+              description:
+                '该组件内的实体面，按几何谓词筛。同轴心配圆柱面（kind=cylinder, radiusMm），面重合配端面（kind=plane, horizontal=true, pick=min_z/max_z）',
+              properties: {
+                kind: { type: 'string', enum: ['cylinder', 'plane'], description: '面类型' },
+                radiusMm: { type: 'number', description: '圆柱半径（mm），容差 0.05' },
+                axis: {
+                  type: 'array', items: { type: 'number' },
+                  description: '圆柱轴向 [x,y,z]，可省略；允许反向',
+                },
+                normal: {
+                  type: 'array', items: { type: 'number' },
+                  description: '平面法向 [x,y,z]，可省略；允许反向',
+                },
+                horizontal: {
+                  type: 'boolean',
+                  description: '只要水平面（|nz|≈1）。找端面时必须给，否则侧面会混进来',
+                },
+                pick: {
+                  type: 'string',
+                  enum: ['first', 'min_z', 'max_z', 'min_radius', 'max_radius'],
+                  description: '命中多个面时取哪个，默认 first',
+                },
+              },
+              required: ['kind'],
             },
           },
           required: ['component'],
@@ -65,6 +97,24 @@ export function makeAssemblyTools({ call }) {
           properties: {
             component: { type: 'string', description: '组件名（Name2 全名或零件名前缀）' },
             plane: { type: 'string', description: '该组件内的基准面：front/top/right' },
+            face: {
+              type: 'object',
+              additionalProperties: false,
+              description: '该组件内的实体面，写法同 a.face',
+              properties: {
+                kind: { type: 'string', enum: ['cylinder', 'plane'], description: '面类型' },
+                radiusMm: { type: 'number', description: '圆柱半径（mm），容差 0.05' },
+                axis: { type: 'array', items: { type: 'number' }, description: '圆柱轴向 [x,y,z]' },
+                normal: { type: 'array', items: { type: 'number' }, description: '平面法向 [x,y,z]' },
+                horizontal: { type: 'boolean', description: '只要水平面（|nz|≈1）' },
+                pick: {
+                  type: 'string',
+                  enum: ['first', 'min_z', 'max_z', 'min_radius', 'max_radius'],
+                  description: '命中多个面时取哪个，默认 first',
+                },
+              },
+              required: ['kind'],
+            },
           },
           required: ['component'],
         },
@@ -115,7 +165,7 @@ export function makeAssemblyTools({ call }) {
           const fmt = (p) => (p ? p.map((v) => round(v)).join(', ') : '未知')
           const lines = [
             `建了 ${d.type} 配合：${d.mate}（对齐 ${d.align}${d.flip ? '，翻转' : ''}）`,
-            `选中 ${d.selectedCount} 个基准面：${(d.selection ?? []).join(' × ') || '无'}`,
+            `选中 ${d.selectedCount} 个对象：${(d.selection ?? []).join(' × ') || '无'}`,
           ]
           if (d.distance_mm) lines.push(`间距 ${round(d.distance_mm)} mm`)
           if (d.angle_deg) lines.push(`夹角 ${round(d.angle_deg)} °`)
