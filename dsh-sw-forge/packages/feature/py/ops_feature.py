@@ -851,6 +851,184 @@ def feat_hole(args):
     }
 
 
+# ------------------------------------------------------------ 操作：螺旋线
+
+HELIX_HEIGHT_TYPES = {
+    # swHelixDefinitionType_e
+    0: "height_pitch",   # 高度 + 螺距（圈数由二者算出）
+    1: "height_rev",     # 高度 + 圈数（螺距由二者算出）
+    2: "pitch_rev",      # 螺距 + 圈数（高度由二者算出）
+}
+
+
+def _helix_numbers(height_mm, pitch_mm, rev, height_type):
+    """按 height_type 补齐三个量，返回 (height_m, pitch_m, revolutions)。
+
+    SW 的 InsertHelix 三个参数一次性传，未参与定义的那个值由另外两个推出；
+    这里先自己算好，保证回包里能报出实际生效的高度/螺距/圈数。
+    """
+    h = None if height_mm in (None, "") else float(height_mm)
+    p = None if pitch_mm in (None, "") else float(pitch_mm)
+    r = None if rev in (None, "") else float(rev)
+
+    if height_type == 0:      # 高度 + 螺距
+        if h is None or p is None:
+            raise sw_com.SwError("BAD_REQUEST：height_type=0（高度+螺距）必须给 height_mm 和 pitch_mm")
+        if p <= 0:
+            raise sw_com.SwError("BAD_REQUEST：pitch_mm 必须 > 0")
+        r = h / p
+    elif height_type == 1:    # 高度 + 圈数
+        if h is None or r is None:
+            raise sw_com.SwError("BAD_REQUEST：height_type=1（高度+圈数）必须给 height_mm 和 revolutions")
+        if r <= 0:
+            raise sw_com.SwError("BAD_REQUEST：revolutions 必须 > 0")
+        p = h / r
+    elif height_type == 2:    # 螺距 + 圈数
+        if p is None or r is None:
+            raise sw_com.SwError("BAD_REQUEST：height_type=2（螺距+圈数）必须给 pitch_mm 和 revolutions")
+        if p <= 0 or r <= 0:
+            raise sw_com.SwError("BAD_REQUEST：pitch_mm 与 revolutions 必须 > 0")
+        h = p * r
+    else:
+        raise sw_com.SwError("BAD_REQUEST：height_type 只认 0/1/2（%r）" % (height_type,))
+
+    if h <= 0:
+        raise sw_com.SwError("BAD_REQUEST：算出的高度是 %s mm，必须 > 0" % h)
+    return h * MM, p * MM, r
+
+
+def _select_sketch(doc, name):
+    """按名字选中一张草图（SelectByID2 的 Callout 只认空 VT_DISPATCH）。"""
+    try:
+        doc.ClearSelection2(True)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return bool(doc.Extension.SelectByID2(
+            str(name), "SKETCH", 0, 0, 0, False, 0, sw_com.empty_dispatch(), 0))
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("SELECT_FAILED：选草图 %s 出错 %s" % (name, exc))
+
+
+def _part_box_mm(doc):
+    """GetPartBox 的毫米包围盒（曲线件没有实体，读不了质量属性，只能用它）。
+
+    **返回布局是 min/max 三元组**：`[minX, minY, minZ, maxX, maxY, maxZ]`
+    （2026-12-10 踩过：按 xmin/xmax,ymin/ymax,zmin/zmax 交错读会算出
+    0×10×40 这种怪尺寸）。
+    """
+    try:
+        box = list(doc.GetPartBox(True) or [])
+    except Exception:  # noqa: BLE001
+        return None
+    if len(box) != 6:
+        return None
+    mn = [float(v) / MM for v in box[0:3]]
+    mx = [float(v) / MM for v in box[3:6]]
+    return {
+        "min_mm": mn,
+        "max_mm": mx,
+        "size_mm": [mx[i] - mn[i] for i in range(3)],
+    }
+
+
+def feat_helix(args):
+    """螺旋线/涡状线（曲线特征，不是实体）。args:
+    sketch: 已存在的草图名（草图里得有一条圆或圆弧）；给了 diameter_mm 时可省略
+    diameter_mm: 没有现成草图时，自己建一张圆草图（配 plane，默认 front）
+    plane: diameter_mm 模式下画草图的基准面，默认 front
+    height_mm / pitch_mm / revolutions: 三个量按 height_type 取两个
+    height_type: 0=高度+螺距（默认）/ 1=高度+圈数 / 2=螺距+圈数
+    clockwise: True=左旋，默认 False（右旋）
+    reversed: 从草图反向长，默认 False
+    taper_angle_deg: 锥度角（0=圆柱螺旋），默认 0
+    taper_inward / taper_outward: 锥度方向，默认 False
+
+    ── 2026-12-10 实测（本机 SW2024）────────────────────────────────────
+    `IModelDoc2.InsertHelix(Reversed, Clockwise, TaperOutward, TaperInward,
+    HeightType, Height, Pitch, Revolutions, StartAngle, TaperAngle)` 十个参数，
+    全 double 用米/弧度。选中草图后直接调，返 **None**，特征名 `螺旋线/涡状线1`。
+
+    两个坑：
+    1. **曲线件读不到质量属性**（`COM_NULL：读不到质量属性`），验收只能靠
+       `GetPartBox` 的包围盒 + 特征树类型，别用 `geometry_snapshot`。
+    2. 选完草图后**再读特征树会阻塞**（同拔模/sweep 那个毛病）。所以 `before`
+       在选中之前取，调用后先 `ClearSelection2` 再读一次树做差集。
+    """
+    doc = _target_doc(_sw(args), args)
+    height_type = int(args.get("height_type", 0))
+    if height_type not in HELIX_HEIGHT_TYPES:
+        raise sw_com.SwError("BAD_REQUEST：height_type 只认 0/1/2（%r）" % (height_type,))
+
+    height_m, pitch_m, rev = _helix_numbers(
+        args.get("height_mm"), args.get("pitch_mm"), args.get("revolutions"), height_type)
+
+    diameter_mm = args.get("diameter_mm")
+    plane = str(args.get("plane") or "front")
+    sketch_name = args.get("sketch")
+
+    if diameter_mm not in (None, ""):
+        d = float(diameter_mm)
+        if d <= 0:
+            raise sw_com.SwError("BAD_REQUEST：diameter_mm 必须 > 0")
+        sk = sw_com.sketch(doc, on=plane, entities=[
+            {"type": "circle", "center": [0, 0], "radius": d / 2.0}])
+        sketch_name = sk["name"]
+    if not sketch_name:
+        raise sw_com.SwError("BAD_REQUEST：给 sketch（已有草图名）或 diameter_mm（自建圆草图）")
+
+    # before 必须在选草图之前读（选完之后读树会阻塞）。
+    before = set(n for n, _k, _f in sw_com.tree_items(doc))
+
+    if not _select_sketch(doc, sketch_name):
+        raise sw_com.SwError("SELECT_FAILED：选不上草图 %s" % sketch_name)
+
+    taper_deg = float(args.get("taper_angle_deg") or 0.0)
+    try:
+        r = doc.InsertHelix(
+            bool(args.get("reversed", False)),
+            bool(args.get("clockwise", False)),
+            bool(args.get("taper_outward", False)),
+            bool(args.get("taper_inward", False)),
+            height_type, height_m, pitch_m, rev, 0.0, math.radians(taper_deg))
+    except Exception as exc:  # noqa: BLE001
+        raise sw_com.SwError("HELIX_FAILED：InsertHelix 抛异常 %s" % exc)
+
+    # 调用后先清选择集，再读树——避免选择集挂树上导致读树阻塞。
+    _clear_selection(doc)
+
+    new_items = [(n, k) for n, k, _f in sw_com.tree_items(doc) if n not in before]
+    name = ""
+    kind = ""
+    for n, k in new_items:
+        if "螺旋线" in n or (k or "").lower().endswith("helix"):
+            name, kind = n, k
+            break
+    if not name:
+        raise sw_com.SwError(
+            "HELIX_FAILED：InsertHelix 返回 %r，但特征树里没看到螺旋线特征（新增 %s）"
+            % (r, [n for n, _k in new_items]))
+
+    return {
+        "ok": True,
+        "op": "helix",
+        "sketch": sketch_name,
+        "heightMm": round(height_m / MM, 6),
+        "pitchMm": round(pitch_m / MM, 6),
+        "revolutions": round(rev, 6),
+        "heightType": height_type,
+        "heightTypeName": HELIX_HEIGHT_TYPES[height_type],
+        "clockwise": bool(args.get("clockwise", False)),
+        "taperAngleDeg": taper_deg,
+        "feature": name,
+        "featureType": kind,
+        "partBoxMm": _part_box_mm(doc),
+        "message": "螺旋线 %s 已建：高 %s mm，螺距 %s mm，%s 圈（%s）"
+                   % (name, round(height_m / MM, 4), round(pitch_m / MM, 4),
+                      round(rev, 4), HELIX_HEIGHT_TYPES[height_type]),
+    }
+
+
 # ------------------------------------------------------------ 操作：特征编辑
 
 def feat_edit(args):
@@ -963,5 +1141,6 @@ OPS = {
     "feat_draft": feat_draft,
     "feat_pattern": feat_pattern,
     "feat_hole": feat_hole,
+    "feat_helix": feat_helix,
     "feat_edit": feat_edit,
 }

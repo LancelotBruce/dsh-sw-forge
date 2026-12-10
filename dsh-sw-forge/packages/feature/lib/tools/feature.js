@@ -306,6 +306,56 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- helix
+  tools.push(defineTool({
+    name: 'sw_feat_helix',
+    description:
+      '建螺旋线/涡状线（曲线特征，不是实体）。弹簧、螺纹的骨架先用它。' +
+      '给 diameter_mm 会自动在基准面上画圆再建；已有圆草图就直接给 sketch。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sketch: { type: 'string', description: '已有草图名（草图里要有一条圆或圆弧）' },
+        diameter_mm: { type: 'number', description: '自动画圆时的直径，毫米（给了就不用 sketch）' },
+        plane: {
+          type: 'string',
+          enum: ['front', 'top', 'right'],
+          description: '自动画圆用的基准面，默认 front',
+        },
+        height_mm: { type: 'number', description: '高度，毫米' },
+        pitch_mm: { type: 'number', description: '螺距，毫米' },
+        revolutions: { type: 'number', description: '圈数' },
+        height_type: {
+          type: 'number',
+          description: '0=高度+螺距（默认）/ 1=高度+圈数 / 2=螺距+圈数',
+        },
+        clockwise: { type: 'boolean', description: 'true=左旋，默认 false（右旋）' },
+        reversed: { type: 'boolean', description: '从草图反向长，默认 false' },
+        taper_angle_deg: { type: 'number', description: '锥度角，度，默认 0（圆柱螺旋）' },
+        ...docProp,
+      },
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 180_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('feat_helix', args, exec)
+        const box = d.partBoxMm?.size_mm
+        const dims = Array.isArray(box)
+          ? `，包围盒 ${box.map((n) => Number(n).toFixed(2)).join(' × ')} mm`
+          : ''
+        return {
+          text:
+            `螺旋线「${d.feature}」（${d.featureType}）：高 ${d.heightMm} mm，` +
+            `螺距 ${d.pitchMm} mm，${d.revolutions} 圈，${d.clockwise ? '左旋' : '右旋'}${dims}`,
+        }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   // ------------------------------------------------------------- edit
   tools.push(defineTool({
     name: 'sw_feat_edit_feature',

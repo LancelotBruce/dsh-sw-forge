@@ -10,7 +10,7 @@ SolidWorks 建模桥，五个 DSH 插件包，共用一条 Python 通道、一�
 | dsh-sw-forge-mesh | STL 导入与比对 | `sw_mesh_` | 3 |
 | dsh-sw-forge-param | 尺寸、配置、方程式 | `sw_param_` | 5 |
 
-共 41 个工具。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
+共 42 个工具。只装 core 就能跑；功能包按需装，没装的前缀不会出现在工具列表里。
 
 ## 安装
 

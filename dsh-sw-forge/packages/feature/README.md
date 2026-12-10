@@ -1,9 +1,9 @@
 # dsh-sw-forge-feature
 
-SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 特征编辑。
+SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺旋线 / 特征编辑。
 需要 `dsh-sw-forge` 核心包提供 Python 桥通道。0.4.0 已真机 SW2024 验收。
 
-## 工具（8 个：7 个可用 + 1 个受限）
+## 工具（9 个：8 个可用 + 1 个受限）
 
 | 工具 | 作用 | 状态 |
 |---|---|---|
@@ -14,6 +14,7 @@ SOLIDWORKS 特征包：选择层 + 圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 
 | `sw_feat_draft` | 拔模（angle_deg × neutral × faces），InsertMultiFaceDraft 双 mark 选择 | ✅ 已验证 |
 | `sw_feat_pattern` | 线性 / 圆周阵列（方向/轴自动推导，`feature` 指定母特征） | ✅ 已验证 |
 | `sw_feat_hole_wizard` | 在 front 平面打圆孔（草图圆 + 切除，非标准件特征） | ✅ 已验证 |
+| `sw_feat_helix` | 螺旋线/涡状线（曲线件）：`diameter_mm`+`plane` 自动画圆，或给 `sketch`；高/螺距/圈数按 `height_type` 取两个 | ✅ op 级已验证（包围盒 Z 向吻合） |
 | `sw_feat_edit_feature` | 编辑已有特征（radius / width）+ 重建 | ⚠️ 受限：本桥下写入不持久，见下 |
 
 ## 使用顺序

@@ -2,6 +2,27 @@
 
 > **版本口径（2026-12-10）**：本包与另四包统一记 `0.1.4`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
 
+## [未发布] - 2026-12-10（螺旋线 feat_helix）
+
+### 新增
+- `feat_helix`（对外工具 `sw_feat_helix`）：螺旋线/涡状线曲线特征。
+  - 入口两种：给 `diameter_mm`+`plane` 自动画圆草图，或直接给已有圆草图 `sketch`。
+  - `height_mm` / `pitch_mm` / `revolutions` 三个量按 `height_type` 取两个：
+    `0`=高度+螺距（默认）、`1`=高度+圈数、`2`=螺距+圈数，未参与的那个自己算出来回包。
+  - 另有 `clockwise`（左旋）、`reversed`、`taper_angle_deg`。
+- 新增 `_helix_numbers`（参数补齐）、`_select_sketch`（SelectByID2 空 Callout 选草图）、`_part_box_mm`（曲线件包围盒）。
+
+### 实测（本机 SW2024）
+- 直径 20 / 高 50 / 螺距 10 / `height_type=0` → `螺旋线/涡状线1`，类型 `Helix`，圈数算得 5。
+- 直径 30 / 螺距 8 / 4 圈 / `height_type=2` → 高 32.0，包围盒 Z 向 32.000 mm 吻合。
+- 单次调用 55–67 s；**螺旋线之后再建草图 278 s**（能成，就是慢）。
+
+### 坑（写进 docstring 了）
+- **曲线件没有实体，`GetMassProperties2` 直接 `COM_NULL`**，别用 `geometry_snapshot` 验收，改用 `GetPartBox`。
+- `GetPartBox` 返回 **min/max 三元组** `[minX,minY,minZ,maxX,maxY,maxZ]`，按交错读会算出怪尺寸（本包第一版就栽了）。
+- `feat.GetDefinition()` 在后期绑定下报“找不到成员”，拿不到 HelixFeatureData，只能回自己算的参数。
+- 选完草图再读特征树会阻塞，`before` 必须在选中之前取，调用后先 `ClearSelection2` 再读树。
+
 ## [未发布] - 2026-12-10（pick 回包带边明细）
 
 ### 新增
