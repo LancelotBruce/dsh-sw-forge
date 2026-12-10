@@ -15,6 +15,31 @@
 ---
 
 ## [未发布] - 2026-12-10（重启后验收 + 参数写法兼容）
+### 新增（工程图 sw_dwg_view，2026-12-10）
+- 新 op `drawing` + 工具 `sw_dwg_view`（core 19→20 个工具，桥 43→44 op，对外 42→43）。
+  把已存盘的零件/装配投影成标准视图放进新图纸：`views` 默认 front/top/right/iso，
+  `paper` 支持 a4/a4p/a3/a2/a1/a0 或 .drwdot 全路径，`scale` 默认 1:1，`layout` 可覆盖落位，
+  `save` 给路径才落盘。回包带 `views`（每个视图用了哪个候选名、落位、耗时）与
+  `viewObjects`（pos/outline/scale），失败时 `attempts` 是完整尝试链。
+- **视图名只有本地化名能用**：中文版 SW2024 上 `*前视`/`*上视`/`*右视`/`*等轴测`
+  各 0.16–0.23 s 成功；英文 `*Front`/`*Top`/`*Right`/`*Isometric` **一律返回 None 且耗时 0.00 s**
+  （不是拒绝，是根本没查找）。候选链因此做成"本地化名在前、英文兜底"，
+  `DRAWING_VIEW_NAMES` 覆盖 front/back/left/right/top/bottom/iso/dimetric/trimetric/current。
+- **比例要两步**：模板图纸比例是 2:1，新视图默认 `UseSheetScale=True`，此时 `ScaleDecimal`
+  是派生值，直接写会被覆盖回 2.0。必须 `UseSheetScale=False` 再写 `ScaleDecimal`。
+  另有两坑：`View.SetScale(...)` 在本机后期绑定下 AttributeError（只能属性赋值）；
+  `CreateDrawViewFromModelView3` 返回的是临时 wrapper，对它赋值不落，要重新
+  `GetFirstView` 遍历拿真实对象按名字回填。
+- 视图枚举不能用 `GetViews`（返回 tuple 的 tuple，取 `.Name` 报 AttributeError），
+  改走 `GetFirstView → GetNextView` 链，链头第一个是"图纸N"本身要跳过。
+- 建模板走 `NewDocument(gb_a4.drwdot, 0,0,0)`，typeId=3，不需要 `NewDrawing2`。
+- 实测（`probe_dwg3`，60×40×10 板 → A4）：整链 9.1 s，四视图全中中文名，
+  outline 分别为 68.4×48.4 / 68.4×18.4 / 18.4×48.4 / 57.9×69.6 mm，
+  三视图 X/Y 对齐、四视图全在图框内，存出 .SLDDRW 97 KB。
+- 已知限制：视图改成自定义 1:1 后，标题栏"比例"字段仍显示图纸比例（2:1）；
+  `Sheet.SetScale` 三参/两参都报"非选择性的参数"，`sheet.ScaleDecimal` 不可见，
+  要改图纸比例得走 `SetupSheet5`（未做）。暂时按"视图比例正确、标题栏字段待修"记录。
+
 ### 变更（扫掠路径支持曲线特征，2026-12-10）
 - `sw_com.sweep()` 的路径不再限定草图：先按 `SKETCH` 选，选不上再按 `REFERENCECURVES` 选，
   回包新增 `pathKind`。螺旋线这类曲线特征现在能直接当扫掠路径。

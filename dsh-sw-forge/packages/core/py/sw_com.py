@@ -2879,3 +2879,264 @@ def shell(doc, faces, thickness_mm, outward=False) -> dict[str, Any]:
         raise SwError("COM_NULL：抽壳没生成")
     return {"op": "shell", "name": str(_value(feat, "Name")),
             "thickness_mm": float(thickness_mm), "outward": bool(outward)}
+
+
+# ──────────────────────── 工程图（2026-12-10 新增）────────────────────────
+# 实测结论（probe_dwg1 / probe_dwg2，SW2024 SP0.1 中文版）：
+#   · `NewDocument("gb_a4.drwdot", 0,0,0)` 直接出图纸，typeId=3，不需要 NewDrawing2；
+#   · `CreateDrawViewFromModelView3` **只认中文视图名**：`*前视`/`*上视`/`*右视`/`*等轴测`
+#     全部成功（每个 0.22–0.28 s，命名 工程图视图1..4）；英文 `*Front`/`*Top`/`*Right`/
+#     `*Isometric` **一律返回 None 且耗时 0.00 s**（不是拒绝，是根本没找）。
+#     所以候选链必须"本地化名在前、英文名兜底"，且每次尝试都要记账。
+#   · 视图枚举不能用 GetViews（那是 tuple 的 tuple，取 .Name 会 AttributeError），
+#     要走 GetFirstView → GetNextView 链；链头第一个是"图纸N"本身，不是视图。
+#   · `View.Position` 是图纸坐标（米），但**不是几何中心**（前视 Position(0.08,0.13)
+#     实际图形中心约 y=0.096）。布局经验值见 DRAWING_LAYOUT，改的时候看截图调。
+#   · 模型必须先落盘：CreateDrawViewFromModelView3 吃的是文件路径，没存盘的件出不了图。
+
+DRAWING_TEMPLATE_DIR = r"C:\ProgramData\SOLIDWORKS\SOLIDWORKS 2024\templates"
+
+# 纸张关键字 → (模板文件名, 图幅 mm)
+DRAWING_TEMPLATES: dict[str, tuple[str, tuple[float, float]]] = {
+    "a4": ("gb_a4.drwdot", (297.0, 210.0)),
+    "a4p": ("gb_a4p.drwdot", (210.0, 297.0)),
+    "a3": ("gb_a3.drwdot", (420.0, 297.0)),
+    "a2": ("gb_a2.drwdot", (594.0, 420.0)),
+    "a1": ("gb_a1.drwdot", (841.0, 594.0)),
+    "a0": ("gb_a0.drwdot", (1189.0, 841.0)),
+}
+
+# 视图类型 → 候选名（本地化名在前；英文名只在英文版 SW 上才会命中）
+DRAWING_VIEW_NAMES: dict[str, list[str]] = {
+    "front": ["*前视", "*Front"],
+    "back": ["*后视", "*Back"],
+    "left": ["*左视", "*Left"],
+    "right": ["*右视", "*Right"],
+    "top": ["*上视", "*Top"],
+    "bottom": ["*下视", "*Bottom"],
+    "iso": ["*等轴测", "*Isometric"],
+    "dimetric": ["*二等轴测", "*Dimetric"],
+    "trimetric": ["*三等轴测", "*Trimetric"],
+    "current": ["*当前模型视图", "*Current Model View"],
+}
+
+# A4 横放的默认布局（图纸坐标 mm = 视图 outline 中心；实测 scale 必须压到 1:1，
+# 模板默认给 2:1，六十字的件会顶到图框边）。三视图保持标准对齐：
+# 前视与上视同 X、前视与右视同 Y。
+DRAWING_LAYOUT: dict[str, dict[str, tuple[float, float]]] = {
+    "a4": {
+        "front": (75.0, 110.0),
+        "top": (75.0, 150.0),
+        "right": (135.0, 110.0),
+        "iso": (215.0, 128.0),
+    },
+    "a3": {
+        "front": (105.0, 160.0),
+        "top": (105.0, 215.0),
+        "right": (185.0, 160.0),
+        "iso": (310.0, 180.0),
+    },
+}
+
+
+def drawing_template_path(paper: str = "a4") -> tuple[str, tuple[float, float]]:
+    """纸张关键字 / 模板全路径 → (模板路径, 图幅 mm)。"""
+    key = str(paper or "a4").strip().lower()
+    if key in DRAWING_TEMPLATES:
+        name, size = DRAWING_TEMPLATES[key]
+        return os.path.join(DRAWING_TEMPLATE_DIR, name), size
+    if os.path.isfile(paper):
+        return paper, (297.0, 210.0)
+    raise SwError(
+        "BAD_REQUEST：不认识的图纸模板 %r。可用：%s，或给 .drwdot 全路径"
+        % (paper, " / ".join(sorted(DRAWING_TEMPLATES)))
+    )
+
+
+def _drawing_views(drw) -> list[dict[str, Any]]:
+    """枚举图纸里的视图对象（跳过"图纸N"本身）。"""
+    out: list[dict[str, Any]] = []
+    try:
+        v = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return out
+    guard = 0
+    while v is not None and guard < 200:
+        guard += 1
+        try:
+            name = str(_value(v, "Name"))
+        except Exception:  # noqa: BLE001
+            name = ""
+        if name and not name.startswith("图纸"):
+            item = {"name": name}
+            for key, attr, factor in (
+                ("positionMm", "Position", 1000.0),
+                ("outlineMm", "GetOutline", 1000.0),
+            ):
+                try:
+                    raw = _value(v, attr) or []
+                    item[key] = [round(float(x) * factor, 2) for x in raw]
+                except Exception:  # noqa: BLE001
+                    item[key] = None
+            try:
+                item["viewType"] = int(_value(v, "GetType"))
+            except Exception:  # noqa: BLE001
+                item["viewType"] = None
+            try:
+                item["scale"] = round(float(_value(v, "ScaleDecimal")), 4)
+            except Exception:  # noqa: BLE001
+                item["scale"] = None
+            out.append(item)
+        try:
+            v = _value(v, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def drawing_from_model(
+    sw,
+    model_path: str,
+    views: list[str] | tuple = ("front", "top", "right", "iso"),
+    paper: str = "a4",
+    layout: dict | None = None,
+    save_path: str | None = None,
+    saver=None,
+    scale: float | None = 1.0,
+) -> dict[str, Any]:
+    """从磁盘上的零件/装配投影出标准视图，返回图纸与每个视图的落位。
+
+    `saver` 是保存函数（`saver(doc, path) -> dict`），由调用方注入：
+    真正的 SaveAs 封装在 forge_server 里，这里直接 import 会循环导入。
+    """
+    model_path = os.path.abspath(model_path)
+    if not os.path.isfile(model_path):
+        raise SwError("NO_FILE：找不到模型文件 %s（工程图必须从磁盘读模型）" % model_path)
+    tpl, paper_size = drawing_template_path(paper)
+    if not os.path.isfile(tpl):
+        raise SwError("NO_TEMPLATE：图纸模板不存在 %s" % tpl)
+
+    kinds = [str(k).strip().lower() for k in (views or []) if str(k).strip()]
+    if not kinds:
+        raise SwError("BAD_REQUEST：views 不能为空")
+    unknown = [k for k in kinds if k not in DRAWING_VIEW_NAMES]
+    if unknown:
+        raise SwError("BAD_REQUEST：不认识的视图 %s。可用：%s"
+                      % ("、".join(unknown), " / ".join(DRAWING_VIEW_NAMES)))
+
+    key = str(paper).strip().lower()
+    spots = dict((layout or {}).get("spots") or {}) if isinstance(layout, dict) else {}
+    if isinstance(layout, dict) and not spots:
+        spots = {k: v for k, v in layout.items() if isinstance(v, (list, tuple)) and len(v) >= 2}
+    if not spots:
+        spots = dict(DRAWING_LAYOUT.get(key, DRAWING_LAYOUT["a4"]))
+    # 没给位置的补到图框右下角错开摆，别叠在一起
+    for i, k in enumerate(kinds):
+        if k not in spots:
+            spots[k] = (float(paper_size[0]) * 0.35 + i * 30.0, float(paper_size[1]) * 0.35)
+
+    drw = _value(sw, "NewDocument", tpl, 0, 0, 0)
+    if drw is None:
+        raise SwError("NEW_FAILED：建不出工程图（模板 %s）" % tpl)
+    _activate_doc(drw)
+
+    attempts: list[dict[str, Any]] = []
+    made: list[dict[str, Any]] = []
+    for kind in kinds:
+        x_mm, y_mm = float(spots[kind][0]), float(spots[kind][1])
+        hit = None
+        for cand in DRAWING_VIEW_NAMES[kind]:
+            t0 = time.perf_counter()
+            try:
+                v = _value(drw, "CreateDrawViewFromModelView3",
+                           model_path, cand, x_mm * MM, y_mm * MM, 0.0)
+                ms = int((time.perf_counter() - t0) * 1000)
+                ok = v is not None
+                attempts.append({"kind": kind, "name": cand, "ok": ok, "ms": ms})
+                if ok:
+                    hit = {"kind": kind, "usedName": cand,
+                           "view": str(_value(v, "Name")),
+                           "xMm": x_mm, "yMm": y_mm, "ms": ms,
+                           "_obj": v}
+                    break
+            except Exception as exc:  # noqa: BLE001
+                attempts.append({"kind": kind, "name": cand, "ok": False,
+                                 "ms": int((time.perf_counter() - t0) * 1000),
+                                 "error": f"{type(exc).__name__}: {str(exc)[:120]}"})
+        if hit is None:
+            tried = " → ".join(a["name"] for a in attempts if a["kind"] == kind)
+            # 整张图纸都白做了，关掉再报，别留一个半成品抢活动位
+            try:
+                title = doc_title(drw)
+                sw.CloseDoc(title)
+            except Exception:  # noqa: BLE001
+                pass
+            raise SwError(
+                "VIEW_FAILED：%s 视图建不出来（试过 %s）。"
+                "中文版 SW 只认 `*前视` 这类本地化名，英文名会静默返回 None；"
+                "另确认模型文件存在且能被本机 SW 打开。" % (kind, tried)
+            )
+        made.append(hit)
+
+    # 比例必须**先把视图从"使用图纸比例"切出来，再写 ScaleDecimal**：
+    # 新建的视图 `UseSheetScale=True`（模板图纸比例 2:1），此时 ScaleDecimal 是派生值，
+    # 直接写会被覆盖回 2.0（probe_dwg5 定案）。
+    # 另外两个坑：① `View.SetScale(...)` 在本机后期绑定下 AttributeError，只能属性赋值；
+    # ② `CreateDrawViewFromModelView3` 返回的是临时 wrapper，对它赋值不落到真实视图上 ——
+    #    必须重新 GetFirstView 遍历拿对象，按名字回填。
+    if scale is not None:
+        by_name = {h["view"]: h for h in made}
+        vv = _value(drw, "GetFirstView")
+        guard = 0
+        while vv is not None and guard < 200:
+            guard += 1
+            nm = str(_value(vv, "Name") or "")
+            hit = by_name.get(nm)
+            if hit is not None:
+                try:
+                    vv.UseSheetScale = False
+                    vv.ScaleDecimal = float(scale)
+                    hit["scale"] = round(float(_value(vv, "ScaleDecimal")), 4)
+                    try:
+                        ratio = _value(vv, "ScaleRatio") or ()
+                        hit["scaleRatio"] = [round(float(x), 4) for x in ratio]
+                    except Exception:  # noqa: BLE001
+                        hit["scaleRatio"] = None
+                except Exception as exc:  # noqa: BLE001
+                    hit["scale"] = None
+                    hit["scaleError"] = f"{type(exc).__name__}: {str(exc)[:100]}"
+            try:
+                vv = _value(vv, "GetNextView")
+            except Exception:  # noqa: BLE001
+                break
+        try:
+            drw.GraphicsRedraw2()
+        except Exception:  # noqa: BLE001
+            pass
+    for hit in made:
+        hit.pop("_obj", None)
+
+    saved = None
+    if save_path:
+        save_path = os.path.abspath(save_path)
+        os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
+        if saver is None:
+            raise SwError("BAD_REQUEST：给了 save_path 但没注入 saver")
+        res = saver(drw, save_path) or {}
+        if not res.get("ok"):
+            raise SwError("SAVE_FAILED：图纸存不下来 %s（错误 %s）"
+                          % (save_path, res.get("errors")))
+        saved = save_path
+
+    return {
+        "ok": True,
+        "op": "drawing",
+        "drawing": doc_title(drw),
+        "model": model_path,
+        "template": os.path.basename(tpl),
+        "paperMm": list(paper_size),
+        "views": made,
+        "viewObjects": _drawing_views(drw),
+        "attempts": attempts,
+        "saved": saved,
+    }

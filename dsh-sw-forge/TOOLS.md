@@ -30,6 +30,7 @@
 | `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制）。**注意**：另存后文件被 SW 持锁，外部 `Get-FileHash` 读不了，要用共享读句柄或先 `close` 再读 |
 | `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF 导出 |
+| `sw_dwg_view` | **工程图**（内部 op `drawing`）：把已存盘的零件/装配投影成标准视图放进新图纸。`views` 默认 `["front","top","right","iso"]`（可选 back/left/bottom/dimetric/trimetric/current），`paper` = a4(默认)/a4p/a3/a2/a1/a0 或 .drwdot 全路径，`scale` 默认 1（1:1），`layout` 覆盖落位，`save` 给路径才落盘。实测：60×40×10 板 → A4 四视图整链 9 s（每个视图 0.16–0.23 s），存出的 .SLDDRW 97 KB。**三处硬坑**：① `CreateDrawViewFromModelView3` 只认本地化名（`*前视`/`*上视`/`*右视`/`*等轴测`），英文 `*Front` 一律 None 且耗时 0.00 s，py 侧做成"中文在前、英文兜底"候选链并记账 `attempts`；② 模板图纸比例是 2:1 且新视图默认"使用图纸比例"，直接写 `ScaleDecimal` 会被覆盖，必须先 `UseSheetScale=false` 再写，且要重新 `GetFirstView` 遍历拿真实对象（建视图返回的是临时 wrapper，对它赋值不落）；③ 模型必须先落盘（API 吃文件路径），没存盘报 `MODEL_NOT_SAVED`。已知限制：视图改成自定义 1:1 后，标题栏"比例"字段仍显示图纸比例 2:1 |
 | `sw_forge_view` | 四视角看板 PNG：藏实体拍纯背景做轮廓取景，2×2 拼板带体积/包围盒标注；要文字结论再交 `vision_describe` |
 | `sw_forge_log` | 读流水账：`view=timeline` 逐步时间线（build 的草图/拉伸逐条展开）、`view=summary` 分段汇总（几步/体积/存哪/关了没/内存） |
 | `sw_forge_log_mark` | 往流水账里插一条人工标记（"开始做杯子"），不动模型 |

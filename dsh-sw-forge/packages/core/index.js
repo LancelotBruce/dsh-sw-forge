@@ -26,6 +26,7 @@ import { makeStatusTool } from './lib/tools/status.js'
 import { makeDocumentTools } from './lib/tools/document.js'
 import { makeBuildTool } from './lib/tools/build.js'
 import { makeSketchTool, makePlaneTool } from './lib/tools/sketch.js'
+import { makeDrawingTool } from './lib/tools/drawing.js'
 import { makeDimensionTool } from './lib/tools/dimension.js'
 import { makeInspectTool, makeDeliverTools } from './lib/tools/inspect.js'
 import { makeGateTools } from './lib/tools/gate.js'
@@ -98,6 +99,7 @@ export async function apply(ctx, config) {
     makeBuildTool({ call }),
     makeSketchTool({ call }),
     makePlaneTool({ call }),
+    makeDrawingTool({ call }),
     makeDimensionTool({ call }),
     makeInspectTool({ call }),
     ...makeDeliverTools({ call, ctx, getAttachments: () => attachmentsService }),
