@@ -3044,6 +3044,9 @@ def drawing_from_model(
     save_path: str | None = None,
     saver=None,
     scale: float | None = 1.0,
+    title: str | None = None,
+    code: str | None = None,
+    material: str | None = None,
 ) -> dict[str, Any]:
     """从磁盘上的零件/装配投影出标准视图，返回图纸与每个视图的落位。
 
@@ -3157,6 +3160,26 @@ def drawing_from_model(
     for hit in made:
         hit.pop("_obj", None)
 
+    # 图纸级比例也要显式压回 1:1：建完四视图后模板图纸比例会被带到 2:1，
+    # 标题栏"比例"格链接的是图纸比例（不是各视图比例），不重置就显示 2:1。
+    sheet_scale = None
+    if scale is not None:
+        try:
+            sheet_scale = drawing_set_sheet_scale(drw, float(scale))
+        except Exception as exc:  # noqa: BLE001
+            sheet_scale = {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+
+    # 标题栏联动：gb_a4 模板真实链接字段是"名称/代号/材料"（差异化写入实验定案，
+    # "图样名称/图样代号/图号"均不被引用）。图纸级 + 模型级 $PRPSHEET 双写最稳。
+    title_links = None
+    if any(x is not None and str(x) != "" for x in (title, code, material)):
+        try:
+            title_links = drawing_link_title(
+                drw, name=title, code=code, material=material,
+                model_path=model_path, sw=sw)
+        except Exception as exc:  # noqa: BLE001
+            title_links = {"error": f"{type(exc).__name__}: {str(exc)[:120]}"}
+
     saved = None
     if save_path:
         save_path = os.path.abspath(save_path)
@@ -3179,5 +3202,322 @@ def drawing_from_model(
         "views": made,
         "viewObjects": _drawing_views(drw),
         "attempts": attempts,
+        "sheetScale": sheet_scale,
+        "titleLinks": title_links,
         "saved": saved,
+    }
+
+
+# ──────────────── 工程图增强：比例 / 标题栏 / 标注 / 剖视（2026-12-11）────────────────
+# 全部结论来自 probe_dwg_p2 / annot3 / section2 / section3 实机：
+#   · 标题栏是图纸格式里的静态/链接注释，真实链接字段是「名称」「代号」「材料」；
+#     「图样名称/图样代号/图号」不被引用。图纸级 $PRP 与模型级 $PRPSHEET 双写最稳。
+#   · 建完四视图后图纸比例会被带到 2:1，必须 sheet.SetScale(1,1,False,False) 复位，
+#     标题栏比例格链接的是图纸比例而非视图比例。
+#   · InsertModelAnnotations4(0, 32768, AllViews, DuplicateDims, False,False,False,False)：
+#     32768=swInsertDimensionsMarkedForDrawing；DuplicateDims=True 在 SW2024 表示
+#     「消除重复」（官方文档原文 True to eliminate duplicate dimensions）。
+#   · MarkedForDrawing 在 IDisplayDimension 上（不是 IDimension），get/set 成对。
+#   · 剖视：激活父视图→SketchManager.CreateLine（模型坐标，米）→seg.Select2→
+#     CreateSectionViewAt5(x,y,0,label,options,None,depth)。depth 必须非零（沿剖切
+#     方向贯穿模型，米），传 0 会得到只有外框、无剖面线的空剖；options=1(NotAligned)
+#     才能把视图放到指定图纸坐标，options=0 会被强制吸附到父视图投影位置造成重叠。
+#     创建后 GetSection()→SetAutoHatch/SetPartialSection(False)，再 EditRebuild3。
+
+DRAWING_TITLE_FIELDS = ("名称", "代号", "材料")
+
+
+def drawing_set_sheet_scale(drw, scale: float = 1.0) -> dict[str, Any]:
+    """把当前图纸（第一张）的图纸比例显式设为 scale（标题栏比例格跟随它）。"""
+    names = _value(drw, "GetSheetNames")
+    sheet = drw.Sheet(names[0])
+    sheet.SetScale(float(scale), float(scale), False, False)
+    return {"sheet": str(names[0]), "scale": float(scale)}
+
+
+def _set_custom_properties(cpm, mapping: dict[str, Any]) -> dict[str, str]:
+    """写自定义属性（30=文本，1=覆盖已有）。空值跳过。"""
+    written: dict[str, str] = {}
+    for key, val in mapping.items():
+        if val is None or str(val) == "":
+            continue
+        cpm.Add3(str(key), 30, str(val), 1)
+        written[str(key)] = str(val)
+    return written
+
+
+def get_custom_properties(cpm) -> dict[str, str]:
+    """读全部自定义属性 名→值。
+
+    本机后期绑定下 Get3(Field,UseCached) 报"非选择性参数"（ValOut/Resolved 是
+    必需 byref），GetAll 也不能无参调用；正确姿势是 GetAll(Names,Types,Values)
+    三个 VT_BYREF|VT_VARIANT，第三个才是值（第二个是类型码，30=文本）。
+    """
+    try:
+        import pythoncom
+        from win32com.client import VARIANT
+
+        def _byref_variant():
+            return VARIANT(pythoncom.VT_BYREF | pythoncom.VT_VARIANT, None)
+
+        names, types, values = _byref_variant(), _byref_variant(), _byref_variant()
+        cpm.GetAll(names, types, values)
+        out: dict[str, str] = {}
+        for name, val in zip(names.value or (), values.value or ()):
+            out[str(name)] = val
+        return out
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _find_open_model(sw, model_path: str | None):
+    """按绝对路径在已打开文档里找模型（用于模型级 $PRPSHEET 双写）；找不到返回 None。"""
+    if not model_path:
+        return None
+    try:
+        target = os.path.normcase(os.path.abspath(model_path))
+    except Exception:  # noqa: BLE001
+        return None
+    for doc in open_documents(sw):
+        try:
+            p = doc_path(doc) or ""
+            if p and os.path.normcase(os.path.abspath(p)) == target:
+                return doc
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def drawing_link_title(drw, name: str | None = None, code: str | None = None,
+                       material: str | None = None, model_path: str | None = None,
+                       sw=None) -> dict[str, Any]:
+    """写标题栏联动字段「名称/代号/材料」。
+
+    图纸级（CustomPropertyManager("")）必写；若模型已在同一会话打开，再写模型级，
+    让 $PRPSHEET 链接也能解析。写完重建+重绘触发标题栏刷新。
+    """
+    mapping = {"名称": name, "代号": code, "材料": material}
+    dcpm = drw.Extension.CustomPropertyManager("")
+    drawing_written = _set_custom_properties(dcpm, mapping)
+
+    model_written: dict[str, str] = {}
+    model_open = False
+    if sw is not None:
+        model_doc = _find_open_model(sw, model_path)
+        if model_doc is not None:
+            model_open = True
+            try:
+                mcpm = model_doc.Extension.CustomPropertyManager("")
+                model_written = _set_custom_properties(mcpm, mapping)
+            except Exception as exc:  # noqa: BLE001
+                model_written = {"error": f"{type(exc).__name__}: {str(exc)[:100]}"}
+
+    try:
+        _value(drw, "EditRebuild3")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        drw.GraphicsRedraw2()
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "drawing": drawing_written,
+        "model": model_written,
+        "modelOpen": model_open,
+    }
+
+
+def mark_model_dimensions_for_drawing(model_doc) -> dict[str, int]:
+    """遍历模型全部特征的 DisplayDimension，把未标记的尺寸置为「用于工程图」。
+
+    MarkedForDrawing 在 IDisplayDimension 上（IDimension 没有该属性）。
+    已标记的不动；返回扫描/新标记/原本已标记计数。
+    """
+    scanned = marked = already = 0
+    for _name, _type, feat in tree_items(model_doc):
+        dd = None
+        try:
+            dd = _value(feat, "GetFirstDisplayDimension")
+        except Exception:  # noqa: BLE001
+            dd = None
+        while dd is not None:
+            scanned += 1
+            try:
+                if bool(_value(dd, "MarkedForDrawing")):
+                    already += 1
+                else:
+                    dd.MarkedForDrawing = True
+                    marked += 1
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                dd = _value(dd, "GetNext3")
+            except Exception:  # noqa: BLE001
+                dd = None
+    return {"scanned": scanned, "marked": marked, "already": already}
+
+
+def _view_dimension_count(view) -> int | None:
+    try:
+        return int(_value(view, "GetDisplayDimensionCount"))
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def drawing_import_dimensions(drw, view_name: str | None = None,
+                              all_views: bool = True, types: int = 32768,
+                              eliminate_duplicates: bool = True,
+                              model_doc=None, mark_model: bool = False) -> dict[str, Any]:
+    """把模型尺寸导入工程图（对应界面「模型项目」）。
+
+    view_name 给定时先选中并激活该视图（AllViews=True 时仍以它为入口）；
+    types 默认 32768=仅已标记为工程图的尺寸。mark_model=True 时先批量补标记。
+    返回插入注解数与各视图尺寸数。
+    """
+    mark_info = None
+    if mark_model and model_doc is not None:
+        mark_info = mark_model_dimensions_for_drawing(model_doc)
+
+    if view_name:
+        drw.ClearSelection2(True)
+        drw.Extension.SelectByID2(
+            str(view_name), "DRAWINGVIEW", 0.0, 0.0, 0.0,
+            False, 0, empty_dispatch(), 0)
+        drw.ActivateView(str(view_name))
+
+    drw.ClearSelection2(True)
+    annots = drw.InsertModelAnnotations4(
+        0, int(types), bool(all_views), bool(eliminate_duplicates),
+        False, False, False, False)
+
+    inserted = 0
+    if annots is not None:
+        try:
+            inserted = len(annots)
+        except Exception:  # noqa: BLE001
+            inserted = 1
+
+    per_view: list[dict[str, Any]] = []
+    vv = _value(drw, "GetFirstView")
+    guard = 0
+    while vv is not None and guard < 200:
+        guard += 1
+        nm = str(_value(vv, "Name") or "")
+        if nm and not nm.startswith("图纸"):
+            per_view.append({"name": nm, "dimensions": _view_dimension_count(vv)})
+        try:
+            vv = _value(vv, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+
+    try:
+        drw.GraphicsRedraw2()
+    except Exception:  # noqa: BLE001
+        pass
+
+    return {
+        "inserted": inserted,
+        "types": int(types),
+        "allViews": bool(all_views),
+        "duplicatesEliminated": bool(eliminate_duplicates),
+        "entryView": view_name,
+        "perView": per_view,
+        "markModel": mark_info,
+    }
+
+
+def _normalize_line_mm(line) -> tuple[tuple[float, float], tuple[float, float]]:
+    """接受 [[x1,y1],[x2,y2]] 或 [x1,y1,x2,y2]，返回两个端点（mm）。"""
+    if len(line) == 2 and isinstance(line[0], (list, tuple)):
+        (x1, y1), (x2, y2) = line
+    elif len(line) == 4:
+        x1, y1, x2, y2 = line
+    else:
+        raise SwError("BAD_REQUEST：line 必须是 [[x1,y1],[x2,y2]] 或 [x1,y1,x2,y2]")
+    return (float(x1), float(y1)), (float(x2), float(y2))
+
+
+def drawing_create_section(drw, parent_view: str, line_mm, place_mm,
+                           label: str = "A", depth_mm: float = 200.0,
+                           not_aligned: bool = True, reverse: bool = False,
+                           auto_hatch: bool = True) -> dict[str, Any]:
+    """在父视图上画剖切线并生成剖视图。
+
+    parent_view：父视图名（如「工程图视图1」），会先激活。
+    line_mm：剖切线两端，**父视图模型坐标**（前视即 XY，单位 mm）。
+    place_mm：剖视图中心在图纸上的坐标 [x,y]（mm）；not_aligned=True 时生效。
+    depth_mm：沿剖切方向的贯穿深度（mm），必须大于模型该方向尺寸，传 0 会空剖。
+    not_aligned：True=自由放置（swCreateSectionView_NotAligned=1）；False=对齐投影。
+    reverse：翻转剖切方向（Options 加 ChangeDirection=4）。
+    """
+    (x1, y1), (x2, y2) = _normalize_line_mm(line_mm)
+    px, py = float(place_mm[0]), float(place_mm[1])
+
+    before = {v["name"] for v in _drawing_views(drw)}
+
+    drw.ActivateView(str(parent_view))
+    drw.ClearSelection2(True)
+    skm = drw.SketchManager
+    seg = skm.CreateLine(x1 * MM, y1 * MM, 0.0, x2 * MM, y2 * MM, 0.0)
+    if seg is None:
+        raise SwError("SECTION_LINE_FAILED：剖切线没画出来（检查坐标是否在父视图模型范围内）")
+    try:
+        seg.Select2(False, 0)
+    except Exception:  # noqa: BLE001
+        pass
+
+    options = (1 if not_aligned else 0) | (4 if reverse else 0)
+    sec = drw.CreateSectionViewAt5(
+        px * MM, py * MM, 0.0, str(label), int(options), None, float(depth_mm) * MM)
+    if sec is None:
+        raise SwError(
+            "SECTION_VIEW_FAILED：CreateSectionViewAt5 返回空（剖切线未被识别/深度不足/"
+            "放置点冲突）。可尝试加大 depth_mm、换 not_aligned=true、或翻转 reverse。")
+
+    section_info: dict[str, Any] = {}
+    try:
+        ds = _value(sec, "GetSection")
+        if ds is not None:
+            for meth, args in (
+                ("SetAutoHatch", (bool(auto_hatch),)),
+                ("SetPartialSection", (False,)),
+                ("SetReversedCutDirection", (bool(reverse),)),
+            ):
+                try:
+                    getattr(ds, meth)(*args)
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                section_info["label"] = str(_value(ds, "GetLabel"))
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception:  # noqa: BLE001
+        pass
+
+    try:
+        _value(drw, "EditRebuild3")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        drw.GraphicsRedraw2()
+    except Exception:  # noqa: BLE001
+        pass
+
+    name = str(_value(sec, "Name") or "")
+    pos = outline = None
+    for v in _drawing_views(drw):
+        if v["name"] == name:
+            pos, outline = v.get("positionMm"), v.get("outlineMm")
+            break
+    after = [v for v in _drawing_views(drw) if v["name"] not in before]
+
+    return {
+        "name": name,
+        "label": section_info.get("label", str(label)),
+        "positionMm": pos,
+        "outlineMm": outline,
+        "depthMm": float(depth_mm),
+        "options": int(options),
+        "reverse": bool(reverse),
+        "newViews": after,
     }
