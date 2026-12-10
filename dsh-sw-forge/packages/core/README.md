@@ -6,7 +6,7 @@ SolidWorks 插件，给 DeepSeek Harness 用。**系列里的核心包**。
 
 ```
 dsh-sw-forge            文档 / 建模 / 检查 / 装配   18 个工具   ← 本包，通道归它管
-dsh-sw-forge-feature    圆角 / 倒角 / 抽壳 / 阵列     7 个工具
+dsh-sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列     8 个工具
 dsh-sw-forge-surface    曲面                        6 个工具
 dsh-sw-forge-mesh       网格与逆向                   3 个工具（+1 封存）
 dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具

@@ -1,6 +1,6 @@
 # 工具一览与未竟目标
 
-2026-12-10 · dsh-sw-forge 五包 **39 个注册工具**（core 18 / feature 7 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论
+2026-12-10 · dsh-sw-forge 五包 **40 个注册工具**（core 18 / feature 8 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -8,7 +8,7 @@
 
 > **版本口径（2026-12-10 发版统一）**：五包统一 `0.1.4`——core 新增 `assembly`/`interference`/`bom`/`study` 四个 op（已实机验收）；feature/surface/mesh/param 对齐同号；根 `package.json` 补上 `packages/feature` 工作区、四个子包声明 `peerDependencies: dsh-sw-forge ^0.1.4`、`engines` 加 `os: win32`。12-10 之后还有一批改动未抬号（`readOnly` 别名、`dimension.sketch`、`param_set` 包围盒回包、`feat_pick` 边明细），并入下一个未发布版本。
 >
-> **计数口径（2026-12-09 核）**：对外注册工具 **39 个**（core 18 / feature 7 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **40 个**（core 18 含 `journal`/`journal_mark`、feature 7、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 40。
+> **计数口径（2026-12-10 核）**：对外注册工具 **40 个**（core 18 / feature 8 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **41 个**（core 18 含 `journal`/`journal_mark`、feature 8、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 41。
 
 
 
@@ -60,7 +60,7 @@
 | `sw_mesh_compare` | 网格包围盒 vs 实体包围盒对比 |
 | `sw_mesh_to_surface` | **封存**：SW2024 的 SurfaceFromMesh 恒 errcode=-1，限定 SW2022 及以下 |
 
-### feature — `dsh-sw-forge-feature`（7 个：6 可用 + 1 受限，2026-12-08 真机验收）
+### feature — `dsh-sw-forge-feature`（8 个：7 可用 + 1 受限，2026-12-10 增拔模）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -68,6 +68,7 @@
 | `sw_feat_fillet` | 圆角，Options=2（SW2024 实测必填） |
 | `sw_feat_chamfer` | 倒角，ChamferType=1（SW2024 实测必填） |
 | `sw_feat_shell` | 抽壳，IModelDoc2.InsertFeatureShell |
+| `sw_feat_draft` | 拔模（**内部 op 名 `feat_draft`**）：`angle_deg` 角、`neutral` 中性面（六向，默认 bottom）、`faces`（默认 `vertical` 全部竖直侧面，也可 `all` 或方向别名）。配方固定为"中性面 `Select2(False, mark=1)` + 侧面 `Select2(True, mark=2)` → `InsertMultiFaceDraft(rad, flip, False, prop_type, False, False)`"。**选完面之后不要读特征树**，否则 `tree_items` 阻塞 100 s+；体积/bbox 都在调用成功后读。实测 60×40×10 板、底面中性 10°：4 面出斜面，V 24000→25804.72 mm³，bbox 63.53×43.53×10（单边外扩 1.7633 = 10·tan10°，吻合） |
 | `sw_feat_pattern` | 线性阵列 FeatureLinearPattern4 / 圆周阵列 FeatureCircularPattern4；方向/轴自动推导，`feature` 指定母特征 |
 | `sw_feat_hole_wizard` | **只支持 front 平面**的圆孔（草图圆 + 切除）。实体面上开孔走 `sw_forge_sketch_face` 建面草图 + `sw_forge_build` 的 `cut`，已在侧壁 Ø8 上实测成立 |
 | `sw_feat_edit_feature` | **受限**：本桥后期绑定 COM 下写入不持久，圆角半径/倒角宽度都改不了；需改参数请用 `sw_param_set` 或重建 |
@@ -93,7 +94,7 @@
 
 ## 验收状态
 
-- **39 个注册，37 个可用**：`feat_edit` 受限（后期绑定 COM 下写入不持久），`sketch_face` 已注册、只差一次会话内验收；`mesh_to_surface` 封存未注册
+- **40 个注册，38 个可用**：`feat_edit` 受限（后期绑定 COM 下写入不持久），`sketch_face` 已注册、只差一次会话内验收；`mesh_to_surface` 封存未注册
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
 - 仪表盒底壳验收 **6/6 全过**（2026-12-10 第二轮）：`草图1`(120×80) + `草图2`(130×90) 各标尺寸，加方程 `"D1@草图2" = "D1@草图1" + 10`，改 `D1@草图1` 120→140 后法兰自动跟到 150，bbox **150×90×45**、体积 108,509.8 mm³、特征树 33 项、重建零错误。交付件 `assets\gear\仪表盒底壳-参数化150.SLDPRT`
 - **方程语法的坑**：`Add2` 要求式子里的尺寸名带英文双引号；写成命名方程（如 `长度 = 140`，名字不带引号）会 `EQUATION_FAILED` / 返 -1。通道一直是通的，是语法问题

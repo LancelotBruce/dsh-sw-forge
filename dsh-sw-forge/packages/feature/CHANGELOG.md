@@ -40,6 +40,21 @@
   树里没有新特征。也就是说：**选完多面之后，SW 进入某种等待状态，连只读遍历都阻塞**。
   下次若还要试，必须"选完面立刻调用、中间不做任何树读取"，否则测到的永远是"卡住"而不是"失败"。
 
+### 新增（2026-12-10 拔模落地：`feat_draft` / `sw_feat_draft`）
+- 本包 op 由 7 增至 **8**：新增 `feat_draft`，工具壳 `sw_feat_draft`
+  （`angle_deg` 必填，`neutral` 六向默认 `bottom`，`faces` 默认 `vertical`，`flip`，`prop_type` 默认 1，支持 `doc` 选择目标文档）。
+- 新增 `FACE_DIRS`（方向别名 → 法向）与 `_face_by_dir` / `_draft_faces`：`faces` 支持
+  `vertical`（按中性面法向取全部竖直侧面）/ `all` / 单方向别名 / 显式 `[{point_mm, normal}]` 列表。
+- **定案配方**：中性面 `Select2(False, mark=1)` + 侧面 `Select2(True, mark=2)` →
+  `InsertMultiFaceDraft(rad(angle), flip, False, 1, False, False)`；`propType=1`（中性面拔模）。
+  前两轮失败的真正原因不是 API 参数，而是**选择完多面后读特征树会阻塞**，把调用饿死。
+- **实测（桥内 op 级，2026-12-10）**：复制 60×40×10 板 → `feat_draft{angle_deg:10, neutral:"bottom", faces:"vertical"}`
+  → `ok:true`、`selected:5`、`facesDrafted:4`、`feature:"拔模1"`、`featureType:"Draft"`、
+  `volumeMm3:25804.724745919`、bbox `63.5265×43.5265×10`；单边外扩 1.7632699 = 10·tan(10°)，吻合。
+  随后 `inspect` 独立确认树中 `拔模1` 类型 `Draft`。
+- 修一处回包瑕疵：`featureType` 原先走本包 `_tree_items` 按名查类型，拔模后取不到（回 `null`）；
+  改用 core 的 `sw_com.tree_items` 并做 `strip` 比对，复验回 `"Draft"`。
+
 
 ## [0.1.3] - 2026-12-09（统一对外版本号）
 
