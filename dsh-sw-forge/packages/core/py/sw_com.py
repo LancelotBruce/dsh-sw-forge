@@ -1728,23 +1728,43 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
 def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
     """轮廓沿路径扫掠成实体。参数形状照 `Program.cs:2009` 的 InsertProtrusionSwept4。
 
-    路径必须从轮廓平面出发且是一条连续曲线；返回后用 GetTypeName2 核对，
-    因为 SolidWorks 失败时不一定返回 None，可能建出别的东西。
+    路径可以是一条**草图**，也可以是一条**曲线特征**（螺旋线这类）。2026-12-10 实测：
+    螺旋线用 `SelectByID2(name, "SKETCH")` 选不上（返回 False），换成
+    `"REFERENCECURVES"` 就能选上，`InsertProtrusionSwept4` 直接出 `扫描1`（类型 `Sweep`）。
+    所以这里按 SKETCH → REFERENCECURVES 顺序兜底。
+
+    **几何前提**：轮廓平面要垂直于路径起点，否则扫出来的体积不可信
+    （实测非垂直摆放时 V=626.57 mm³，而按 πr²·L 应有 3997.53）。要出真弹簧/螺纹，
+    还得先有一个"垂直于曲线"的基准面。
     """
     _require_part(doc, "扫掠")
-    names = [str(_value(feat, "Name")) for _n, kind, feat in tree_items(doc) if kind == "ProfileFeature"]
-    profile = str(profile or "").strip() or (names[-1] if names else "")
-    path = str(path or "").strip() or (names[-2] if len(names) >= 2 else "")
+    profile = str(profile or "").strip()
+    path = str(path or "").strip()
+    # 读树很贵（螺旋线在场时实测一次 100 s+），所以**只在名字没给全时读一次**，
+    # 名字都给全就完全跳过；成功后的新特征名直接问 GetLastFeatureAdded，不再读树。
     if not profile or not path:
-        raise SwError("BAD_REQUEST：扫掠需要 profile 与 path 两张草图（或先建好两张草图）")
-    # 先读树再选：选完 N 个对象之后读特征树会长时间阻塞（拔模 2026-12-10 实测 100 s+），
-    # 曾把 InsertProtrusionSwept4 饿死在"选完但没发出去"这一步。
-    before = set(feature_names(doc))
+        items = tree_items(doc)
+        sketches = [str(_value(feat, "Name")) for _n, kind, feat in items
+                    if kind == "ProfileFeature"]
+        curves = [str(_value(feat, "Name")) for _n, kind, feat in items
+                  if str(kind) in ("Helix",)]
+        if not profile:
+            profile = sketches[-1] if sketches else ""
+        if not path:
+            path = curves[-1] if curves else (sketches[-2] if len(sketches) >= 2 else "")
+    if not profile or not path:
+        raise SwError("BAD_REQUEST：扫掠需要 profile 与 path（两张草图，或草图 + 曲线）")
+    # 选之前不要读树：选完 N 个对象再读树会长时间阻塞（拔模 2026-12-10 实测 100 s+）。
     _clear_selection(doc)
     if not select_by_id2(doc, profile, "SKETCH", append=False):
         raise SwError("SELECT_FAILED：选不中扫掠轮廓 %s" % profile)
-    if not select_by_id2(doc, path, "SKETCH", append=True):
-        raise SwError("SELECT_FAILED：选不中扫掠路径 %s" % path)
+    path_kind = ""
+    for kind in ("SKETCH", "REFERENCECURVES"):
+        if select_by_id2(doc, path, kind, append=True):
+            path_kind = kind
+            break
+    if not path_kind:
+        raise SwError("SELECT_FAILED：选不中扫掠路径 %s（草图与曲线都没选中）" % path)
     _value(doc, "InsertProtrusionSwept4",
            True, False, 0, False, False, 0, 0, False, 0, 0, 0)
     feature = None
@@ -1768,8 +1788,9 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
         "type": "sweep",
         "profile": profile,
         "path": path,
-        "newFeatures": [n for n in feature_names(doc) if n not in before],
-        "message": "扫掠 %s 沿 %s" % (profile, path),
+        "pathKind": path_kind,
+        "newFeatures": [str(_value(feature, "Name"))],
+        "message": "扫掠 %s 沿 %s（%s）" % (profile, path, path_kind),
     }
 
 

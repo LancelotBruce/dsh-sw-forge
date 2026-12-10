@@ -23,7 +23,7 @@
 | `sw_forge_status` | 查桥、查 SW、查当前文档；带已开文档清单与 SW 占用内存 |
 | `sw_forge_new` | 新建零件/装配/工程图（带文档预算守卫） |
 | `sw_forge_open` | 打开已有文件，默认只读；打开后显式激活文档（`activated` 字段） |
-| `sw_forge_build` | 多步建模：`sketch` / `extrude` / `cut` / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% |
+| `sw_forge_build` | 多步建模：`sketch` / `extrude` / `cut` / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% | 扫掠路径可为草图，也可为曲线特征（螺旋线）：内部按 `SKETCH`→`REFERENCECURVES` 兜底，回包带 `pathKind`。
 | `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树。**2026-12-10 报回退**：有会话里只回特征树/标题、不回体积与 bbox（量只能从 `view` 图注拿），原因待查 |
 | `sw_forge_sketch_face` | 在实体面上建草图（配合 `build` 的 `cut` 开侧壁孔）；已注册，只差一次会话内验收 |
 | `sw_forge_ref_plane` | **偏移基准面**（内部 op plane）：在 front/top/right 上偏移一个平行新面，distance_mm 非 0、lip 反向。2026-12-10 实测 front +50 mm → 基准面1（RefPlane，6.9 s），是 loft 第二轮廓的唯一出路 |
