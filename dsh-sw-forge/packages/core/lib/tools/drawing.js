@@ -144,7 +144,8 @@ function makeAnnotateTool({ call }) {
     description:
       '把模型尺寸导入当前工程图（对应界面「模型项目」）。默认导入已标记为工程图的尺寸'
       + '（types=32768），全视图、消除重复。返回插入注解数与各视图尺寸数。'
-      + '若尺寸未标记导致导入为空，传 markModel=true 先批量置 MarkedForDrawing（需模型已打开）。',
+      + '若尺寸未标记导致导入为空，传 markModel=true 先批量置 MarkedForDrawing（需模型已打开）。'
+      + '本机圆直径常被存成字面前缀 <MOD-DIAM>（PDF/界面不解析），默认 fixDiameterSymbols=true 替换成真实 Ø（局部 Arial）。',
     parameters: {
       type: 'object',
       properties: {
@@ -154,6 +155,8 @@ function makeAnnotateTool({ call }) {
         eliminateDuplicates: { type: 'boolean', description: 'SW2024 中 true=消除重复，默认 true' },
         markModel: { type: 'boolean', description: '导入前先把模型尺寸批量标记为用于工程图，默认 false' },
         model: { type: 'string', description: '模型路径（markModel=true 时定位模型）' },
+        fixDiameterSymbols: { type: 'boolean', description: '把字面 <MOD-DIAM> 前缀替换为真实 Ø，默认 true' },
+        diameterFont: { type: 'string', description: '直径符号局部字体，默认 Arial' },
         doc: { type: 'string', description: '目标图纸名或路径，留空用当前活动文档' },
       },
       required: [],
@@ -172,6 +175,9 @@ function makeAnnotateTool({ call }) {
         }
         if (r.markModel) {
           lines.push(`标记兜底：扫描 ${r.markModel.scanned}，新标记 ${r.markModel.marked}，原本已标记 ${r.markModel.already}`)
+        }
+        if (r.diameterSymbols && r.diameterSymbols.count) {
+          lines.push(`直径符号规范化：${r.diameterSymbols.count} 个尺寸前缀替换为 Ø（${r.diameterSymbols.font}）`)
         }
         if (r.inserted === 0) {
           lines.push('提示：返回 0 多因尺寸未标记或草图无驱动尺寸；可传 markModel=true，或先用 sw_forge_dimension 补标注。')

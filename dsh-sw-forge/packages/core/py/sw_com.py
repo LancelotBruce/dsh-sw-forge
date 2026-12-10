@@ -3357,6 +3357,284 @@ def mark_model_dimensions_for_drawing(model_doc) -> dict[str, int]:
     return {"scanned": scanned, "marked": marked, "already": already}
 
 
+def sketch_dimension_circles(doc, sketch_name: str,
+                              expected_dia_mm: float | None = None) -> dict[str, Any]:
+    """给草图里的圆补直径驱动尺寸（AutoDimension2 全实体自动标注）。
+
+    背景：hole_std 用 CreateCircle 按圆心+圆周点画圆，几何完全定义但没有
+    直径驱动尺寸，工程图「模型项目」因此导不出 Ø6.6/Ø11。本机 AddDimension2
+    在无 GUI 自动化下会返回 None/死锁，而 AutoDimension2 对纯圆草图实测
+    rv=0、约 0.03s 生成直径（2026-12-11 p12）。同一草图内多个等径圆，SW 只
+    生成一个直径尺寸（自动去重）。
+
+    expected_dia_mm 给定时，只把数值匹配（±0.05）的新增尺寸计为直径并置
+    MarkedForDrawing；不给则把所有新增尺寸都当直径（孔草图只有圆）。
+    """
+    _require_part(doc, "草图标注")
+    entry_title = doc_title(doc)
+    _activate_doc(doc, entry_title)
+
+    profiles = [(n, f) for n, t, f in tree_items(doc) if t == "ProfileFeature"]
+    hit = [f for n, f in profiles if n == sketch_name]
+    if not hit:
+        hit = [f for n, f in profiles if sketch_name in n]
+    if not hit:
+        raise SwError("NOT_FOUND：找不到草图 %r，现有 %s"
+                      % (sketch_name, [n for n, _ in profiles]))
+    feat = hit[0]
+    real_name = next((n for n, f in profiles if f is feat), sketch_name)
+
+    def _sketch_dim_names():
+        names: set[str] = set()
+        try:
+            dd = _value(feat, "GetFirstDisplayDimension")
+            while dd is not None:
+                try:
+                    dim = _value(dd, "GetDimension2", 0)
+                    if dim is not None:
+                        names.add(str(dim.FullName))
+                except Exception:  # noqa: BLE001
+                    pass
+                dd = _value(dd, "GetNext3")
+        except Exception:  # noqa: BLE001
+            pass
+        return names
+
+    before = _sketch_dim_names()
+
+    sm = _value(doc, "SketchManager")
+    _clear_selection(doc)
+    try:
+        feat.Select2(False, 0)
+    except Exception:  # noqa: BLE001
+        pass
+    autodim_err = None
+    try:
+        _value(sm, "InsertSketch", True)  # 选中草图后进入编辑
+    except Exception as exc:  # noqa: BLE001
+        raise SwError("COM_ERROR：进入草图 %s 失败：%s" % (real_name, exc))
+    sk = _value(sm, "ActiveSketch")
+    rv = None
+    if sk is not None:
+        try:
+            rv = int(_value(sk, "AutoDimension2", 1, 1, -1, 1, -1))
+        except Exception as exc:  # noqa: BLE001
+            autodim_err = str(exc)[:150]
+    else:
+        autodim_err = "ActiveSketch=None"
+    try:
+        _value(doc, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        _value(sm, "InsertSketch", True)  # 退出草图
+    except Exception:  # noqa: BLE001
+        pass
+
+    _activate_doc(doc, entry_title)
+    all_dims: list[dict[str, Any]] = []
+    dd = None
+    try:
+        dd = _value(feat, "GetFirstDisplayDimension")
+    except Exception:  # noqa: BLE001
+        dd = None
+    while dd is not None:
+        try:
+            dim = _value(dd, "GetDimension2", 0)
+            if dim is not None:
+                fn = str(dim.FullName)
+                val = round(float(dim.SystemValue) * 1000.0, 3)
+                is_new = fn not in before
+                match = expected_dia_mm is None or \
+                    abs(val - float(expected_dia_mm)) <= 0.05
+                if is_new and match:
+                    try:
+                        dd.MarkedForDrawing = True
+                    except Exception:  # noqa: BLE001
+                        pass
+                all_dims.append({
+                    "name": fn, "value_mm": val,
+                    "marked": bool(_value(dd, "MarkedForDrawing")),
+                    "new": is_new, "matched": match,
+                })
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            dd = _value(dd, "GetNext3")
+        except Exception:  # noqa: BLE001
+            dd = None
+
+    matched = [d for d in all_dims if d.get("matched", True)]
+    created = [d for d in matched if d["new"]]
+    return {
+        "ok": bool(matched),
+        "sketch": real_name,
+        "return_code": rv,
+        "expected_dia_mm": expected_dia_mm,
+        "created": created,
+        "existing": [d for d in matched if not d["new"]],
+        "all_dims": all_dims,
+        "error": None if (rv == 0 or matched) else autodim_err,
+    }
+
+
+def drawing_collect_dimension_values(drw) -> list[dict[str, Any]]:
+    """遍历图纸所有视图的显示尺寸，返回 [{view,name,value_mm,marked}]。
+
+    用于金样本断言「孔径确实进了工程图」——比 PDF 文本提取可靠（直径符号
+    在 PDF 字体子集里可能是私有码，数字本身一般可提取）。
+
+    2026-12-11 实测：IView.GetFirstDisplayDimension 链在本机对多数视图返回空，
+    必须用 GetDisplayDimensionCount + GetDisplayDimensions() 数组（剖面视图
+    也能拿到）；数组取不到时再退回 FirstDisplayDimension 链。
+    """
+    out: list[dict[str, Any]] = []
+
+    def _emit(vname, dd):
+        try:
+            dim = _value(dd, "GetDimension2", 0)
+            if dim is None:
+                return
+            out.append({
+                "view": vname,
+                "name": str(dim.FullName),
+                "value_mm": round(float(dim.SystemValue) * 1000.0, 3),
+                "marked": bool(_value(dd, "MarkedForDrawing")),
+            })
+        except Exception:  # noqa: BLE001
+            pass
+
+    vw = None
+    try:
+        vw = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return out
+    while vw is not None:
+        vname = ""
+        try:
+            vname = str(_value(vw, "Name") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        if vname and not vname.startswith("图纸"):
+            dds = None
+            cnt = 0
+            try:
+                cnt = int(_value(vw, "GetDisplayDimensionCount"))
+            except Exception:  # noqa: BLE001
+                cnt = 0
+            try:
+                dds = _value(vw, "GetDisplayDimensions")
+            except Exception:  # noqa: BLE001
+                dds = None
+            if dds is None and cnt > 0:
+                try:
+                    dds = vw.IGetDisplayDimensions(cnt)
+                except Exception:  # noqa: BLE001
+                    dds = None
+            if dds:
+                for dd in dds:
+                    _emit(vname, dd)
+            else:
+                dd = None
+                try:
+                    dd = _value(vw, "GetFirstDisplayDimension")
+                except Exception:  # noqa: BLE001
+                    dd = None
+                while dd is not None:
+                    _emit(vname, dd)
+                    try:
+                        dd = _value(dd, "GetNext3")
+                    except Exception:  # noqa: BLE001
+                        dd = None
+        try:
+            vw = _value(vw, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+    return out
+
+
+def drawing_normalize_diameter_symbols(drw, font_name: str = "Arial") -> dict[str, Any]:
+    """把直径/半径尺寸前缀里的字面 ``<MOD-DIAM>`` / ``<MOD-RADIUS>`` 换成真实符号。
+
+    实机根因（2026-12-11 p18/p20）：本机 AutoDimension2 给圆生成的是**线性尺寸 +
+    字面前缀 token**（IDimension.GetType=0，并非真正的直径尺寸），SW 显示与 PDF
+    导出都不解析 ``<MOD-DIAM>``，原样画出一串 ASCII。前缀是普通文本，用
+    ``IDisplayDimension.SetText(1, "Ø")`` 替换即可，数值由主尺寸自动追加。
+
+    只对命中的尺寸局部应用字体（默认 Arial，U+00D8 映射可靠、PDF 嵌入正常），
+    **不写文档全局尺寸字体**，避免标题栏/其他尺寸被连带改字体（p19 全局改仿宋
+    曾导致 PyMuPDF 渲染缺字）。替换后重建一次。
+    """
+    tf = None
+    if font_name:
+        try:
+            tf = drw.Extension.GetUserPreferenceTextFormat(1, 0)
+            tf.TypeFaceName = font_name
+        except Exception:  # noqa: BLE001
+            tf = None
+
+    fixed: list[dict[str, Any]] = []
+    vw = None
+    try:
+        vw = _value(drw, "GetFirstView")
+    except Exception:  # noqa: BLE001
+        return {"count": 0, "fixed": [], "font": font_name, "error": "no view"}
+
+    while vw is not None:
+        vname = ""
+        try:
+            vname = str(_value(vw, "Name") or "")
+        except Exception:  # noqa: BLE001
+            pass
+        if vname and not vname.startswith("图纸"):
+            dds = None
+            cnt = 0
+            try:
+                cnt = int(_value(vw, "GetDisplayDimensionCount"))
+            except Exception:  # noqa: BLE001
+                cnt = 0
+            try:
+                dds = _value(vw, "GetDisplayDimensions")
+            except Exception:  # noqa: BLE001
+                dds = None
+            if dds is None and cnt > 0:
+                try:
+                    dds = vw.IGetDisplayDimensions(cnt)
+                except Exception:  # noqa: BLE001
+                    dds = None
+            for dd in (dds or []):
+                try:
+                    prefix = _value(dd, "GetText", 1) or ""
+                    if "<MOD-DIAM>" not in prefix and "<MOD-RADIUS>" not in prefix:
+                        continue
+                    dim = _value(dd, "GetDimension2", 0)
+                    val = round(float(dim.SystemValue) * 1000.0, 3) if dim else None
+                    new_prefix = (prefix
+                                 .replace("<MOD-DIAM>", "Ø")
+                                 .replace("<MOD-RADIUS>", "R"))
+                    dd.SetText(1, new_prefix)
+                    if tf is not None:
+                        try:
+                            dd.SetTextFormat(0, tf)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    fixed.append({"view": vname, "value_mm": val,
+                                  "old": prefix, "new": new_prefix})
+                except Exception:  # noqa: BLE001
+                    pass
+        try:
+            vw = _value(vw, "GetNextView")
+        except Exception:  # noqa: BLE001
+            break
+
+    try:
+        _value(drw, "EditRebuild3")
+        _value(drw, "GraphicsRedraw2")
+    except Exception:  # noqa: BLE001
+        pass
+    return {"count": len(fixed), "fixed": fixed, "font": font_name}
+
+
 def _view_dimension_count(view) -> int | None:
     try:
         return int(_value(view, "GetDisplayDimensionCount"))

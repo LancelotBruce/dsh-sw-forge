@@ -93,6 +93,10 @@ def drawing_annotate(args):
       markModel: 默认 false；true 时先遍历模型 DisplayDimension 把未标记尺寸补成
                  MarkedForDrawing（兜底，确保 32768 能导全）。
       model: markModel=true 时用于定位模型文档；不给则尝试当前活动模型。
+      fixDiameterSymbols: 默认 true；本机 AutoDimension2 给圆生成的是带字面
+                 <MOD-DIAM> 前缀的线性尺寸，PDF/界面不解析，导入后把前缀替换成
+                 真实 Ø（局部 Arial 字体）。设 false 可关闭。
+      diameterFont: 直径符号字体，默认 Arial（U+00D8 映射可靠）。
     """
     sw = _sw(args)
     drw = _target_doc(sw, args)
@@ -121,6 +125,14 @@ def drawing_annotate(args):
     )
     result["ok"] = True
     result["drawing"] = sw_com.doc_title(drw)
+
+    if bool(args.get("fixDiameterSymbols", True)):
+        try:
+            result["diameterSymbols"] = sw_com.drawing_normalize_diameter_symbols(
+                drw, font_name=str(args.get("diameterFont") or "Arial"))
+        except Exception as exc:  # noqa: BLE001
+            result["diameterSymbols"] = {"error": "%s: %s" % (
+                type(exc).__name__, str(exc)[:140])}
     return result
 
 
