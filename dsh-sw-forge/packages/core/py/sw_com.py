@@ -791,6 +791,18 @@ def tree_items(doc) -> list[tuple[str, str, Any]]:
         feat = first
         while feat is not None and budget[0] < 4000:
             budget[0] += 1
+            key = _feature_key(feat)
+            if key in seen:
+                # 2026-12-10 实测：SW 的父子链会回指——「凸台-拉伸1」的子链里是
+                # 「草图1」，而草图1 的 GetNextFeature 又回到顶层的凸台，递归会
+                # 一路套到深 139 层、撞满 4000 节点预算（单次 tree_items 79 s）。
+                # 见过就跳过，递归深度因此被特征总数钳住。
+                try:
+                    feat = _value(feat, "GetNextFeature")
+                except Exception:  # noqa: BLE001
+                    return
+                continue
+            seen.add(key)
             try:
                 name = str(_value(feat, "Name"))
             except Exception:  # noqa: BLE001
@@ -803,13 +815,10 @@ def tree_items(doc) -> list[tuple[str, str, Any]]:
                 sub = _value(feat, "GetFirstSubFeature")
             except Exception:  # noqa: BLE001
                 sub = None
+            if kind not in TREE_SKIP_TYPES:
+                items.append((name, kind, feat))
             if sub is not None:
-                walk(sub)  # 体特征在文件夹的子链里，先收
-            key = _feature_key(feat)
-            if key not in seen:
-                seen.add(key)
-                if kind not in TREE_SKIP_TYPES:
-                    items.append((name, kind, feat))
+                walk(sub)  # 体特征在文件夹的子链里（顺序：先父后子，尽量贴近树的时序）
             try:
                 feat = _value(feat, "GetNextFeature")
             except Exception:  # noqa: BLE001

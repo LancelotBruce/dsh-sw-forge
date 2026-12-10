@@ -14,6 +14,16 @@ import { textOnly, failure } from './common.js'
 
 const PROCESS_ENUM = ['3d_printing', 'machining', 'sheet_metal', 'laser_cutting', 'injection_molding']
 
+// Schema 定稿（2026-12-10 夜，四条拍板，改之前先读这段）：
+//   1. material 升为必填 —— 材料是 DFM 工艺校验的基线前提，Schema 层直接拦，比让引擎进 blocked 省一轮交互；
+//   2. holes 保持可选数组 —— 自动特征名解析覆盖不了普通拉伸切除，显式入口是当前唯一的补洞手段；
+//      HoleWizard5 落地后再逐步提高 holesAuto 占比，不提前把契约收紧；
+//   3. profiles 不设默认值 —— 强制显式传参，杜绝隐式绑定某台具体设备造成无声误判；
+//      不传就是"只走基础规则"，引擎侧 _resolve_profiles([]) 返回空列表，不会偷偷加载档位；
+//   4. 不加 strict —— 保持"工具正常返回结构化文本、风险项进报告清单"的契约，
+//      调用方要能完整读到 reviewFindings 与证据字段，不能被一个开关截断成异常。
+// 内置 4 个工艺档的阈值作为通用下界暂不改；遇到具体产线/耗材再传自定义 .json 或加档位。
+
 const SOLID_INPUTS = {
   process: {
     type: 'string',
@@ -24,7 +34,7 @@ const SOLID_INPUTS = {
   },
   material: {
     type: 'string',
-    description: '材料名，必须和档位 allowedMaterials 对得上（例如 PLA、铝合金6061）。不给会直接 blocked。',
+    description: '材料名（必填），必须和档位 allowedMaterials 对得上（例如 PLA、铝合金6061）。材料是工艺校验的基线前提，缺了整份复核没有意义。',
   },
   wallThickness: {
     type: 'number',
@@ -51,12 +61,14 @@ const SOLID_INPUTS = {
     items: { type: 'string' },
     description:
       '工艺档位，可写别名（fdm / x1c / sla / cnc / fdm-generic / sla-generic / cnc-3axis）或 .json 绝对路径。' +
+      '**没有默认档位**：不传就只走基础规则，不隐式绑定任何具体设备。' +
       '多个档位按"能力交集"合并：最小要求取严、最大能力取小，后加载的不能放宽先前约束。',
   },
   holes: {
     type: 'array',
     description:
-      '显式声明的孔。自动识别只认特征名里带 Φ 的孔，读不准时用它补齐，否则孔径类检查会少算。',
+      '显式声明的孔（可选）。自动识别只认特征名里带 Φ 的孔，普通拉伸切除识别不到，读不准时用它补齐，' +
+      '否则孔径类检查会少算。等 HoleWizard5 落地后再逐步减少手填依赖。',
     items: {
       type: 'object',
       additionalProperties: false,
@@ -177,7 +189,7 @@ export function makeDfmTools({ call }) {
       parameters: {
         type: 'object',
         properties: SOLID_INPUTS,
-        required: ['process', 'wallThickness'],
+        required: ['process', 'material', 'wallThickness'],
         additionalProperties: false,
       },
       output: textOnly,

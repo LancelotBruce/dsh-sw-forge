@@ -32,6 +32,30 @@
   `status` 恒为 `review_required`——它给风险清单，不给制造认证。
 - **孔直径仍是声明优先**：特征名里带 Φ 才认，几何反算留给异型孔向导那一层。
 
+### 修复（`tree_items` 特征树遍历成环，2026-12-10 夜）
+给 G12 计时时抓到的：一个只有 9 个特征的零件，单次 `tree_items` 要 **61.77 s**，抽壳后
+**90.86 s**。所有走 `find_feature` 的 op（拉伸/切除/圆角…）都被这个固定开销拖着，G12 里一个
+Ø2 切孔单独耗 **117 s**。
+- **病根**：SW 的父子链会**回指**——`凸台-拉伸1` 的子链是 `草图1`，而 `草图1.GetNextFeature`
+  又回到顶层的凸台，`walk(sub)` 因此一层层自套（实测递归深 **139 层**），一路撞满函数里
+  4000 节点的预算；预算耗尽，于是每次调用都固定烧满 80 s 左右。
+- **修法**：`walk` 里用 `_feature_key` 维护 visited，重复节点跳过但继续走同层兄弟；输出的
+  收集顺序改成"先父后子"，保住树的时序（`抽壳1` 仍排在 `凸台-拉伸1` 之后，不是跑到前面去）。
+- **实测**：同一零件 `tree_items` 61.77 s → **0.60 s**，`find_feature` 61.4 s → **0.38 s**；
+  G12 单例 118.6 s → **6.7 s**；G01–G12 全量 **62.8 s**。
+- DFM 那边此前为绕开这个坑改用 `FeatureManager.GetFeatures(True)`（见上），**保持不动**——
+  它本来就只需要顶层特征，少一层递归更稳。
+
+### 新增（金样本 G12：DFM 薄壁/小孔护栏，2026-12-10 夜）
+`tests/golden/run_golden.py` 增加 `kind="dfm"` 与 `check_dfm`，用例 **G12**：
+60×40×20 盒 → 顶面开口抽壳 **1.2**（真薄壁，体积 7283.712）→ front 面 **Ø2 通孔**（穿 1.2 底壁，
+体积落到 7279.942）。
+- **断言**：`status=review_required`；5 条 fail 必须都在（`machining_min_wall`、
+  `profile_minimum_wall`、`profile_minimum_drill`、`profile_tool_inventory`、
+  `profile_internal_corner_tooling`）；`missingInputs` 为空（`material` 升必填后，缺料该在
+  Schema 层就被挡）；`holesUsed == holesDeclared`；体积 7279.942（tol 0.5%）与 bbox 60×40×20。
+- baseline 里 pin 的是 `fail_ids` **子集**断言：以后新增检查项不会误报，删掉既有检查才会红。
+
 ### 修复（圆角/倒角/抽壳三个"标了 ✅ 其实调不通"的函数，2026-12-10）
 金样本 G09/G10 逼出来的：`sw_com.fillet` / `chamfer` / `shell` 之前一次都没在实机上成功过，
 错误被 `except: break` 吞成"一条边都没选中"。四处错一起修：
