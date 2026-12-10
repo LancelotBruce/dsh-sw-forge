@@ -50,6 +50,14 @@
 这也正是 GB/T 197 的内螺纹口径，不是妥协。
 配合后的径向间隙：牙顶/牙根 0.075（= cl/2，符合设计），牙底/牙顶 0.258（啮合高度 0.662，3D 打印够用）。
 
+### 第五条：op 模块之间不能互相 import（装机才暴露）
+`forge_server.load_ops` 用 `spec_from_file_location` 逐个加载 op 文件，**不把各包的 `py/` 目录
+注册进 `sys.path`**（`SW_FORGE_OP_PATH` 只用于发现文件）。所以 `ops_thread.py` 里
+`import ops_feature` / `import ops_doc` 在探针里能过（探针自己插了 sys.path），一装机就
+`ModuleNotFoundError: No module named 'ops_feature'`，整个包 2 个 op 静默丢失。
+现改为自包含：螺旋线用 `IModelDoc2.InsertHelix`（10 参全 double，米/弧度）自己建，
+基准面直接调 `sw_com.plane_on_curve`。**新 op 一律只依赖 `sw_com` 与 `sw_forge_runtime`。**
+
 ## [未发布] - 2026-12-11（标准孔路线 B：`hole_std` / `hole_table`）
 
 ### 背景（为什么不走 HoleWizard5）

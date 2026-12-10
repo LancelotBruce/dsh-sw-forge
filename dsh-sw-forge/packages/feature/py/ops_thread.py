@@ -44,8 +44,6 @@ import math
 import re
 
 import sw_com
-import ops_doc
-import ops_feature
 from sw_forge_runtime import _sw, _target_doc, log
 
 MM = 0.001          # 米→毫米
@@ -178,6 +176,41 @@ def _analytic(key, cl, turns, mode):
 
 
 # ------------------------------------------------------------ 底层动作
+def _select_sketch(doc, name):
+    return bool(sw_com.select_by_id2(doc, name, "SKETCH", append=False))
+
+
+def _feat_helix(doc, sketch_name, height_mm, pitch_mm):
+    """自己建螺旋线（不 import ops_feature —— 见文件头的 sys.path 纪律）。
+
+    `IModelDoc2.InsertHelix(Reversed, Clockwise, TaperOutward, TaperInward,
+    HeightType, Height, Pitch, Revolutions, StartAngle, TaperAngle)` 十参全 double，
+    长度用米、角度用弧度；返 None，特征名只能从树差集里找。
+    坑：选中草图后读特征树会阻塞，所以 before 必须在选中前取、调用后先清选择集。
+    返回 (特征名, 圈数)。
+    """
+    rev = float(height_mm) / float(pitch_mm)
+    before = set(n for n, _k, _f in sw_com.tree_items(doc))
+    sw_com._clear_selection(doc)
+    if not _select_sketch(doc, sketch_name):
+        raise sw_com.SwError("SELECT_FAILED：选不上螺旋线草图 %s" % sketch_name)
+    doc.InsertHelix(False, False, False, False, 0,
+                    float(height_mm) * MM, float(pitch_mm) * MM, rev, 0.0, 0.0)
+    sw_com._clear_selection(doc)
+    for n, _k, _f in sw_com.tree_items(doc):
+        if n in before:
+            continue
+        if "螺旋线" in n or "helix" in (n or "").lower():
+            return n, rev
+    raise sw_com.SwError("HELIX_FAILED：InsertHelix 之后特征树里没有螺旋线")
+
+
+def _plane_on_curve(doc, curve, point_mm):
+    """过曲线上某点、垂直于曲线的基准面（sw_com 里已有，直接用）。"""
+    got = sw_com.plane_on_curve(doc, curve=curve, point_mm=point_mm)
+    return got["name"] if isinstance(got, dict) else str(got)
+
+
 def _draw_groove(doc, plane_name, start_mm, corners_a_y, label):
     """在过起点的垂直基准面上画六点牙型（10× 作图 + 缩放回真尺寸）。
 
@@ -257,12 +290,10 @@ def _build_external(doc, key, g, length_mm):
         {"type": "circle", "center": [0, 0], "radius": g["d_blank"] / 2.0}])["name"]
     sw_com.extrude(doc, sketch_name=sk, depth_mm=length_mm, end="blind")
 
-    hz = ops_feature.feat_helix({"diameter_mm": g["d_blank"], "height_mm": length_mm,
-                                 "pitch_mm": g["p"], "height_type": 0})
-    hname, sp = hz["feature"], hz["startPointMm"]
-    turns = float(hz.get("revolutions") or (length_mm / g["p"]))
-
-    plname = ops_doc.plane({"curve": hname, "point": sp})["name"]
+    hname, turns = _feat_helix(doc, sk, length_mm, g["p"])
+    # 螺旋线从草图圆的 X 轴顶点长起；front 平面上草图局部坐标 = 模型坐标（z=0）。
+    sp = [g["d_blank"] / 2.0, 0.0, 0.0]
+    plname = _plane_on_curve(doc, hname, sp)
     half_top, half_bot = g["w_top"] / 2.0, g["w_bot_ext"] / 2.0
     corners = [(-half_top, EXT_OUT), (half_top, EXT_OUT),
                (half_top, 0.0), (half_bot, -g["h_ext"]),
@@ -290,12 +321,11 @@ def _build_internal(doc, key, g, depth_mm, positions):
     holes, feats = [], [{"role": "bore", "name": bore_name, "sketch": sk0,
                          "diameter_mm": g["d_bore"], "end": "through_all"}]
     for i, p in enumerate(positions):
-        # 单孔小圆草图 → 螺旋线（feat_helix 靠这张草图定位，不会跑回原点）
+        # 单孔小圆草图 → 螺旋线（靠这张草图定位，不会跑回全局原点）
         rr = g["d_bore"] / 2.0
         skc = sw_com.sketch(doc, on="front", entities=[
             {"type": "circle", "center": [p[0], p[1]], "radius": rr}])
-        # sketch 模式下 feat_helix 不回 startPointMm（它只在自己画圆时算），
-        # 这里从草图变换求螺旋线起点 = 圆的起始顶点（局部 X 轴方向）。
+        # 螺旋线起点 = 草图圆的 X 轴顶点（front 平面局部坐标 = 模型坐标）
         local_start = [[p[0] + rr, p[1], 0.0]]
         if skc.get("transform"):
             try:
@@ -304,11 +334,8 @@ def _build_internal(doc, key, g, depth_mm, positions):
                 sp = list(local_start[0])
         else:
             sp = list(local_start[0])
-        hz = ops_feature.feat_helix({"sketch": skc["name"], "height_mm": depth_mm,
-                                     "pitch_mm": g["p"], "height_type": 0})
-        hname = hz["feature"]
-        turns = float(hz.get("revolutions") or (depth_mm / g["p"]))
-        plname = ops_doc.plane({"curve": hname, "point": sp})["name"]
+        hname, turns = _feat_helix(doc, skc["name"], depth_mm, g["p"])
+        plname = _plane_on_curve(doc, hname, sp)
         sk_name = _draw_groove(doc, plname, sp, corners, "内螺纹牙型%d" % (i + 1))
         cut_name, path_kind = _sweep_cut(doc, sk_name, hname, "内螺纹扫掠%d" % (i + 1))
         cut_name = _rename(doc, cut_name, "%s内螺纹-%d" % (_fmt(key), i + 1))
