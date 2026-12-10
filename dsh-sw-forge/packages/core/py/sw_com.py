@@ -1043,8 +1043,20 @@ def _project_entities(entities: list[dict[str, Any]], on: str) -> list[dict[str,
         mode = "front"
 
     def proj(p):
-        vals = [float(v) for v in p] + [0.0] * (3 - len(p))
-        x, y, z = vals[:3]
+        vals = [float(v) for v in p]
+        if len(vals) == 2:
+            # 2 维输入按"草图平面内的 (u, v)"解释，不是模型 (x, y)。
+            # 2026-12-10 实测：旧实现把 2 维点当模型坐标，top 面只取 (x, -z)，
+            # 点的第二分量（用户本来想当"平面内的另一个方向"）被当成法向丢掉，
+            # 两个点投影后重合 → 零长度 → SW 判空草图直接丢弃，
+            # 报错就是"草图退出后特征树里没看到新草图"。半径/长度全退化的 top 矩形同源。
+            u, v = vals
+            if mode == "top":
+                return [u, -v, 0.0]
+            if mode == "right":
+                return [-v, u, 0.0]
+            return [u, v, 0.0]
+        x, y, z = (vals + [0.0, 0.0, 0.0])[:3]
         if mode == "top":
             # 上视基准面的草图局部 Y 轴指向模型 -Z（实测：输入 z=80 的矩形，
             # 拉伸后包围盒是 z -80..0）。要保证"输入模型坐标 = 得到模型坐标"，
@@ -1639,12 +1651,13 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
         if len(sketches) < 2:
             raise SwError("BAD_REQUEST：放样至少要两张草图（或显式传 profiles）")
         names = sketches[-2:]
+    # 同 sweep：放样也是"选完轮廓再读树会阻塞"，先把 before 取出来。
+    before = set(feature_names(doc))
     _clear_selection(doc)
     for index, name in enumerate(names):
         if not select_by_id2(doc, name, "SKETCH", append=index > 0):
             raise SwError("SELECT_FAILED：选不中放样轮廓 %s" % name)
     fm = doc.FeatureManager
-    before = set(feature_names(doc))
     feature = _value(
         fm, "InsertProtrusionBlend2",
         False, False, False, 1, 0, 0, 0, 0,
@@ -1678,12 +1691,14 @@ def sweep(doc, profile: str = "", path: str = "") -> dict[str, Any]:
     path = str(path or "").strip() or (names[-2] if len(names) >= 2 else "")
     if not profile or not path:
         raise SwError("BAD_REQUEST：扫掠需要 profile 与 path 两张草图（或先建好两张草图）")
+    # 先读树再选：选完 N 个对象之后读特征树会长时间阻塞（拔模 2026-12-10 实测 100 s+），
+    # 曾把 InsertProtrusionSwept4 饿死在"选完但没发出去"这一步。
+    before = set(feature_names(doc))
     _clear_selection(doc)
     if not select_by_id2(doc, profile, "SKETCH", append=False):
         raise SwError("SELECT_FAILED：选不中扫掠轮廓 %s" % profile)
     if not select_by_id2(doc, path, "SKETCH", append=True):
         raise SwError("SELECT_FAILED：选不中扫掠路径 %s" % path)
-    before = set(feature_names(doc))
     _value(doc, "InsertProtrusionSwept4",
            True, False, 0, False, False, 0, 0, False, 0, 0, 0)
     feature = None
