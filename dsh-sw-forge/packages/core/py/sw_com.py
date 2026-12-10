@@ -973,6 +973,67 @@ def _select(feat) -> bool:
         return False
 
 
+def _body_center_mm(doc) -> tuple[float, float, float]:
+    """实体包围盒中心（毫米）。只用来决定"射线从哪边射入"，不参与精度断言。"""
+    try:
+        box = part_box_mm(doc) or {}
+        lo, hi = box.get("min_mm"), box.get("max_mm")
+        if lo and hi:
+            return tuple((float(l) + float(h)) / 2.0 for l, h in zip(lo[:3], hi[:3]))
+    except Exception:  # noqa: BLE001
+        pass
+    return (0.0, 0.0, 0.0)
+
+
+def _pick_by_ray(doc, point_mm, type_wanted: int = 1, append: bool = False,
+                 offset_mm: float = 5.0, radius_mm: float = 1.0) -> bool:
+    """从**实体外部**朝 point_mm 打一条拾取射线，选中命中面/边。
+
+    2026-12-10 修（金样本 G09/G10 逼出来的三处错）：
+      ① 调用对象错了：`SelectionManager.SelectByRay` 在本机后期绑定下直接
+         AttributeError，能工作的是 `doc.Extension.SelectByRay`；
+      ② 参数个数错了：Extension 版是 11 参（…, Radius, TypeWanted, Append,
+         Mark, Option），旧实现按 13 参调，异常被 `break` 吞成"一条边都没选中"；
+      ③ **射线起点不能落在实体内部**：起点在体内时 SW 会返回离它最近的任意
+         一条边，实测 4 条射线里第一条命中了对角那条，圆角只倒出 3 条
+         （V=31678.097 而不是 31570.796）。改成从包围盒中心的反方向、偏出
+         实体 5 mm 再射回来，4 条竖边各中一条。
+    TypeWanted: 1=边、2=面。
+    """
+    pt = [float(v) for v in point_mm][:3] + [0.0] * (3 - len(point_mm[:3]))
+    c = _body_center_mm(doc)
+    vec = [pt[0] - c[0], pt[1] - c[1], pt[2] - c[2]]
+    norm = math.sqrt(sum(v * v for v in vec)) or 1.0
+    unit = [v / norm for v in vec]
+    if norm < 1e-6:                      # 点就在中心：默认沿 +Z 射回来
+        unit = [0.0, 0.0, 1.0]
+    origin = [pt[i] + unit[i] * float(offset_mm) for i in range(3)]
+    try:
+        return bool(doc.Extension.SelectByRay(
+            origin[0] * MM, origin[1] * MM, origin[2] * MM,
+            -unit[0], -unit[1], -unit[2],
+            float(radius_mm) * MM, int(type_wanted), bool(append), 0, 0))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _picked_objects(doc) -> list:
+    """当前选择集里的对象（1-based 索引，第二个参数 -1 = 所有类型）。"""
+    out = []
+    try:
+        n = int(_value(doc.SelectionManager, "GetSelectedObjectCount2", -1))
+    except Exception:  # noqa: BLE001
+        return out
+    for i in range(1, n + 1):
+        try:
+            obj = _value(doc.SelectionManager, "GetSelectedObject6", i, -1)
+        except Exception:  # noqa: BLE001
+            obj = None
+        if obj is not None:
+            out.append(obj)
+    return out
+
+
 def base_planes(doc) -> list[tuple[str, Any]]:
     return [(name, feat) for name, kind, feat in tree_items(doc) if kind == "RefPlane"]
 
@@ -2773,28 +2834,17 @@ def fillet(doc, edges, radius_mm) -> dict[str, Any]:
     if float(radius_mm) <= 0:
         raise SwError("BAD_REQUEST：radius_mm 必须为正")
     _clear_selection(doc)
-    picked = []
     for p in edges:
         pt = [float(v) for v in p][:3] + [0.0] * (3 - len(p[:3]))
-        ray = [pt[0] - 0.001, pt[1] - 0.001, pt[2]]
-        try:
-            ok = bool(_value(doc.SelectionManager, "SelectByRay",
-                             ray[0] * MM, ray[1] * MM, ray[2] * MM,
-                             1.0, 0.0, 0.0,
-                             1, False, 1, None, 0,
-                             0.5, False))
-        except Exception:  # noqa: BLE001
-            break
-        if ok:
-            try:
-                picked.append(_value(doc.SelectionManager, "GetSelectedObject6", -1, 0))
-            except Exception:  # noqa: BLE001
-                pass
+        _pick_by_ray(doc, pt, type_wanted=1, append=True)
+    picked = _picked_objects(doc)
     if not picked:
-        raise SwError("COM_ERROR：一条边都没选中（SelectByRay 打不中）")
+        raise SwError("COM_ERROR：一条边都没选中（射线打不中，检查 edges 中点是否真在实体棱上）")
     try:
+        # 边已在选择集里，RadiusCount/Radius 传 0 让 SW 用当前选择集：
+        # 传 (len(picked), picked) 会报 -2147352571「类型不匹配」（2026-12-10 实测）。
         feat = _value(doc.FeatureManager, "FeatureFillet3", 2, float(radius_mm) * MM,
-                      int(len(picked)), picked, 0, 0, 0, 0, 0, 0, 0, 0)
+                      0, 0, 0, 0, 0, 0, None, None, None, None, None, None)
     except Exception as exc:  # noqa: BLE001
         raise SwError(f"COM_ERROR：FeatureFillet3 失败（{exc}）") from exc
     if feat is None:
@@ -2810,30 +2860,20 @@ def chamfer(doc, edges, width_mm, angle_deg=45.0) -> dict[str, Any]:
     if float(width_mm) <= 0:
         raise SwError("BAD_REQUEST：width_mm 必须为正")
     _clear_selection(doc)
-    picked = []
     for p in edges:
         pt = [float(v) for v in p][:3] + [0.0] * (3 - len(p[:3]))
-        ray = [pt[0] - 0.001, pt[1] - 0.001, pt[2]]
-        try:
-            ok = bool(_value(doc.SelectionManager, "SelectByRay",
-                             ray[0] * MM, ray[1] * MM, ray[2] * MM,
-                             1.0, 0.0, 0.0,
-                             1, False, 1, None, 0,
-                             0.5, False))
-        except Exception:  # noqa: BLE001
-            break
-        if ok:
-            try:
-                picked.append(_value(doc.SelectionManager, "GetSelectedObject6", -1, 0))
-            except Exception:  # noqa: BLE001
-                pass
+        _pick_by_ray(doc, pt, type_wanted=1, append=True)
+    picked = _picked_objects(doc)
     if not picked:
-        raise SwError("COM_ERROR：一条边都没选中（SelectByRay 打不中）")
+        raise SwError("COM_ERROR：一条边都没选中（射线打不中，检查 edges 中点是否真在实体棱上）")
     try:
-        feat = _value(doc.FeatureManager, "FeatureChamfer", float(width_mm) * MM,
-                      float(angle_deg), int(len(picked)), picked, 0, 0, 0)
+        # 本机 SW2024 没有 FeatureManager.FeatureChamfer，只有 InsertFeatureChamfer
+        # （ChamferType=1）。边靠当前选择集，不再传数组。
+        feat = _value(doc.FeatureManager, "InsertFeatureChamfer",
+                      1, 1, float(width_mm) * MM, math.radians(float(angle_deg)),
+                      float(width_mm) * MM, 0, 0, 0)
     except Exception as exc:  # noqa: BLE001
-        raise SwError(f"COM_ERROR：FeatureChamfer 失败（{exc}）") from exc
+        raise SwError(f"COM_ERROR：InsertFeatureChamfer 失败（{exc}）") from exc
     if feat is None:
         raise SwError("COM_NULL：倒角没生成")
     return {"op": "chamfer", "name": str(_value(feat, "Name")),
@@ -2847,34 +2887,26 @@ def shell(doc, faces, thickness_mm, outward=False) -> dict[str, Any]:
         raise SwError("BAD_REQUEST：thickness_mm 必须为正")
     _clear_selection(doc)
     if faces:
-        picked = []
         for p in faces:
             pt = [float(v) for v in p][:3] + [0.0] * (3 - len(p[:3]))
-            try:
-                ok = bool(_value(doc.SelectionManager, "SelectByID2",
-                                 f"{pt[0]:.6f},{pt[1]:.6f},{pt[2]:.6f}", "FACE",
-                                 pt[0] * MM, pt[1] * MM, pt[2] * MM,
-                                 False, 0, None))
-            except Exception:  # noqa: BLE001
-                break
-            if ok:
-                try:
-                    picked.append(_value(doc.SelectionManager, "GetSelectedObject6", -1, 0))
-                except Exception:  # noqa: BLE001
-                    pass
+            _pick_by_ray(doc, pt, type_wanted=2, append=True)
+        picked = _picked_objects(doc)
         if not picked:
-            raise SwError("COM_ERROR：一个面都没选中（面中心坐标不在实体上）")
+            raise SwError("COM_ERROR：一个面都没选中（射线打不中，检查面中心坐标是否真在实体面上）")
         try:
-            feat = _value(doc.FeatureManager, "InsertFeatureShell",
-                          float(thickness_mm) * MM, bool(outward), int(len(picked)), picked)
+            # InsertFeatureShell 是 IModelDoc2 的方法，不在 FeatureManager 上
+            # （挂错对象报「<unknown>.InsertFeatureShell」）；面靠当前选择集。
+            feat = doc.InsertFeatureShell(float(thickness_mm) * MM, bool(outward))
         except Exception as exc:  # noqa: BLE001
             raise SwError(f"COM_ERROR：抽壳失败（{exc}）") from exc
     else:
         try:
-            feat = _value(doc.FeatureManager, "InsertFeatureShell",
-                          float(thickness_mm) * MM, bool(outward), 0, [])
+            feat = doc.InsertFeatureShell(float(thickness_mm) * MM, bool(outward))
         except Exception as exc:  # noqa: BLE001
             raise SwError(f"COM_ERROR：封闭抽壳失败（{exc}）") from exc
+    # 返回值恒 None（InsertFeatureShell 无返回值），按树里最后一个特征认。
+    if feat is None:
+        feat = _value(doc.Extension, "GetLastFeatureAdded")
     if feat is None:
         raise SwError("COM_NULL：抽壳没生成")
     return {"op": "shell", "name": str(_value(feat, "Name")),

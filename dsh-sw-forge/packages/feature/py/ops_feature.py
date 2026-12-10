@@ -637,7 +637,16 @@ def feat_pattern(args):
     seed_name = str(args.get("feature") or "").strip()
     seed = None
     if seed_name:
-        seed = _find_feature(doc, seed_name)
+        # 快速路径：种子就是最后一个特征时别读树（`_find_feature` 读树实测 81 s，
+        # 是"刚建完特征就阵列"的典型场景）。读失败再退回全树查找。
+        try:
+            last = sw_com._value(doc.Extension, "GetLastFeatureAdded")
+            if last is not None and str(sw_com._value(last, "Name")) == seed_name:
+                seed = last
+        except Exception:  # noqa: BLE001
+            seed = None
+        if seed is None:
+            seed = _find_feature(doc, seed_name)
         if seed is None:
             raise sw_com.SwError("NOT_FOUND：找不到种子特征 %s" % seed_name)
     fm = doc.FeatureManager
@@ -655,11 +664,10 @@ def feat_pattern(args):
         #   只选母特征 FeatureLinearPattern4 返回 None。
         #   方向由 edge.Select2(True,1) 几何选择，无需 CreateSelectData
         #   （本机 SelectionManager.CreateSelectData 报 -2147352573 找不到成员）。
-        _clear_selection(doc)
-        if not bool(seed.Select2(False, 4)):
-            raise sw_com.SwError("SELECT_FAILED：选不中种子特征 %s" % seed_name)
-        # 选一条沿 +x 的直边做默认方向（front 面水平边，端点用顶点 GetPoint 取）。
-        # 若将来要支持任意方向，可加 direction_mm 参数按端点向量精确匹配。
+        #
+        # 顺序很重要（2026-12-10 金样本 G11 逼出来的）：**先枚举边，再选种子**。
+        # 反过来（先 Select2 选种子，再 GetBodies2/GetEdges）会命中"选完对象再读树"
+        # 的阻塞，实测 3 孔阵列一路拖到 288 s；调换后枚举 14 条边 0.18 s、阵列调用 0.24 s。
         direction_edge = None
         x_candidates = []
         bodies = sw_com._value(doc, "GetBodies2", 0, False) or []
@@ -689,6 +697,10 @@ def feat_pattern(args):
             direction_edge = x_candidates[0][0]  # 退而求其次，用 flip 控制方向
         if direction_edge is None:
             raise sw_com.SwError("PATTERN_FAILED：找不到可用的方向直边")
+        # 边枚举已完成，现在才动选择集（见上面的顺序说明）。
+        _clear_selection(doc)
+        if not bool(seed.Select2(False, 4)):
+            raise sw_com.SwError("SELECT_FAILED：选不中种子特征 %s" % seed_name)
         if not bool(direction_edge.Select2(True, 1)):  # mark=1, append
             raise sw_com.SwError("SELECT_FAILED：选不中方向直边")
         # FeatureLinearPattern4(20 参)

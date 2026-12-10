@@ -15,6 +15,24 @@
 ---
 
 ## [未发布] - 2026-12-10（重启后验收 + 参数写法兼容）
+### 修复（圆角/倒角/抽壳三个"标了 ✅ 其实调不通"的函数，2026-12-10）
+金样本 G09/G10 逼出来的：`sw_com.fillet` / `chamfer` / `shell` 之前一次都没在实机上成功过，
+错误被 `except: break` 吞成"一条边都没选中"。四处错一起修：
+- **调用对象错**：`SelectionManager.SelectByRay` 在本机后期绑定下直接 AttributeError，
+  能工作的是 `Extension.SelectByRay`；参数是 **11 参**（…, Radius, TypeWanted, Append, Mark, Option），
+  旧实现按 13 参调。抽壳同理：选面走 `Extension.SelectByRay(TypeWanted=2)`，
+  `InsertFeatureShell` 是 **IModelDoc2 的方法**，不在 `FeatureManager` 上。
+- **射线起点不能落在实体内部**：起点在体内时 SW 返回离它最近的任意一条边——实测 4 条竖边
+  里第一条命中了对角那条，圆角只倒出 3 条（V=31678.097，真值 31570.796）。改成从包围盒中心
+  的反方向偏出实体 5 mm 再射回来，4 条各中一条。
+- `FeatureFillet3` 的 RadiusCount/Radius 传 `(n, 数组)` 报 -2147352571「类型不匹配」，
+  传 0 让 SW 用当前选择集才对；`FeatureManager.FeatureChamfer` 本机不存在，只有 `InsertFeatureChamfer`。
+- 新增 `_pick_by_ray`（外部射入的拾取射线）、`_picked_objects`（读选择集）、`_body_center_mm`。
+
+实测（40×40×20 盒，全部 0.0000%）：4 竖棱 r5 圆角 → 31570.796327（理论 32000−4×(25−π·25/4)×20）；
+4 竖棱 2 mm×45° 倒角 → 31840.000；顶面开口抽壳 2 mm → 8672.000（理论 32000−36×36×18）；
+封闭抽壳 2 mm → 11264.000。
+
 ### 新增（工程图 sw_dwg_view，2026-12-10）
 - 新 op `drawing` + 工具 `sw_dwg_view`（core 19→20 个工具，桥 43→44 op，对外 42→43）。
   把已存盘的零件/装配投影成标准视图放进新图纸：`views` 默认 front/top/right/iso，
