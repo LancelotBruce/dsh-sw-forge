@@ -16,6 +16,19 @@
 
 ## [未发布] - 2026-12-10（重启后验收 + 参数写法兼容）
 
+### 修复（草图坐标与选择后读树，2026-12-10）
+- **2 维草图坐标按"草图平面内 (u, v)"解释**，不再当模型 (x, y)：`_project_entities` 里
+  `top` → `[u, -v, 0]`、`right` → `[-v, u, 0]`、`front` 保持 `[u, v, 0]`。
+  旧实现在 top 面只取 `(x, -z)`，2 维点的第二分量被当法向丢掉，两点投影后重合 → 零长度 →
+  SW 判空草图直接丢弃，回包报 `COM_ERROR：草图退出后特征树里没看到新草图`。这也是"同一文档第二张草图建不出来"
+  与 top/right 面矩形退化的真因；3 维输入仍按模型坐标，语义不变。
+  实测：新建零件先画 front 圆 r=10（`草图1`，segments=1）再画 top 线 `[0,0]→[0,50]`（`草图2`，segments=1），
+  两张草图都进树，**16.2 s 跑完**。
+- **`sweep` / `loft` 的 `before` 读树挪到"选对象之前"**：原实现在选完轮廓/路径后才 `feature_names(doc)`，
+  与拔模同源的阻塞（选完 N 个对象后读特征树会长时间不返回），`InsertProtrusionSwept4` 根本没机会发出。
+  实测修复后：front 圆 r=10 + top 线 50 → `扫描1`，**V=15707.963268 mm³**（解析 π·10²·50=15707.963268），
+  单次 sweep 调用耗时 **183.9 s**（SW 真在算，`Responding=True`、CPU 每 2 分钟涨 ~114 s）。
+
 ### 新增
 - `sw_com.arg(args, key, default)`：参数读取兼容 camelCase 与 snake_case。几何参数一直是 snake_case
   （`point_mm`），文档级参数却是 camelCase（`readOnly` / `outDir` / `saveAs` / `keepBmp`），调用方混写时
