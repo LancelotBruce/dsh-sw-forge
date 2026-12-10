@@ -1,6 +1,6 @@
 # 工具一览与未竟目标
 
-2026-12-10 · dsh-sw-forge 五包 **40 个注册工具**（core 18 / feature 8 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论
+2026-12-10 · dsh-sw-forge 五包 **41 个注册工具**（core 19 / feature 8 / surface 6 / mesh 3 / param 5）· 真机 SW2024 验收结论
 
 > **本版口径（2026-12-10）**：`pick` 选边重写为单次 `SelectByRay` + 选择集计数（旧的"92 条"是拿 True 累加、等于文档边数）；
 > `param_set` 回包带上包围盒前后值；`feat_pick` 回包带上每条边的中点与长度；`dimension` 支持 `sketch` 指定草图；
@@ -8,7 +8,7 @@
 
 > **版本口径（2026-12-10 发版统一）**：五包统一 `0.1.4`——core 新增 `assembly`/`interference`/`bom`/`study` 四个 op（已实机验收）；feature/surface/mesh/param 对齐同号；根 `package.json` 补上 `packages/feature` 工作区、四个子包声明 `peerDependencies: dsh-sw-forge ^0.1.4`、`engines` 加 `os: win32`。12-10 之后还有一批改动未抬号（`readOnly` 别名、`dimension.sketch`、`param_set` 包围盒回包、`feat_pick` 边明细），并入下一个未发布版本。
 >
-> **计数口径（2026-12-10 核）**：对外注册工具 **40 个**（core 18 / feature 8 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **41 个**（core 18 含 `journal`/`journal_mark`、feature 8、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 41。
+> **计数口径（2026-12-10 核）**：对外注册工具 **41 个**（core 19 / feature 8 / surface 6 / mesh 3 / param 5，`mesh_to_surface` 封存未注册）；桥合并的 op 是 **42 个**（core 19 含 `journal`/`journal_mark`、feature 8、surface 6、mesh 4、param 5）。两者不是一回事，验收判据看 42。
 
 
 
@@ -16,7 +16,7 @@
 
 ## 工具清单
 
-### core — `dsh-sw-forge`（18 个）
+### core — `dsh-sw-forge`（19 个）
 
 | 工具 | 能干什么 |
 | --- | --- |
@@ -26,6 +26,7 @@
 | `sw_forge_build` | 多步建模：`sketch` / `extrude` / `cut` / **`revolve` / `loft` / `sweep`**，一次调用按顺序跑；失败自动回滚。`revolve` 绕中心线出**实体**（此前只有曲面包的 revolve、只出曲面），2026-12-10 圆柱验收误差 0.0000% |
 | `sw_forge_mass_properties` | 体积、面积、重心、包围盒、特征树。**2026-12-10 报回退**：有会话里只回特征树/标题、不回体积与 bbox（量只能从 `view` 图注拿），原因待查 |
 | `sw_forge_sketch_face` | 在实体面上建草图（配合 `build` 的 `cut` 开侧壁孔）；已注册，只差一次会话内验收 |
+| `sw_forge_ref_plane` | **偏移基准面**（内部 op plane）：在 front/top/right 上偏移一个平行新面，distance_mm 非 0、lip 反向。2026-12-10 实测 front +50 mm → 基准面1（RefPlane，6.9 s），是 loft 第二轮廓的唯一出路 |
 | `sw_forge_save` | 原地保存或另存（`overwrite` 显式控制）。**注意**：另存后文件被 SW 持锁，外部 `Get-FileHash` 读不了，要用共享读句柄或先 `close` 再读 |
 | `sw_forge_close` | 先保存再关文档、回收内存；只关本桥动过的，`all`/`untitled`/`save`/`force` 控范围 |
 | `sw_forge_export` | STL / STEP / PDF 导出 |
@@ -94,7 +95,7 @@
 
 ## 验收状态
 
-- **40 个注册，38 个可用**：`feat_edit` 受限（后期绑定 COM 下写入不持久），`sketch_face` 已注册、只差一次会话内验收；`mesh_to_surface` 封存未注册
+- **41 个注册，39 个可用**：`feat_edit` 受限（后期绑定 COM 下写入不持久），`sketch_face` 已注册、只差一次会话内验收；`mesh_to_surface` 封存未注册
 - 2026-12-10 复验（装机副本直连）：`open(read_only=false)` 生效、`dimension` rv=0 出 `D1@草图1=120`/`D2@草图1=80`、`param_set` 改 140 读回 140 且包围盒 130→145、`feat_pick` 射线 72/72 命中、90 条边、`param_equation` 加式成功并驱动从动尺寸
 - 仪表盒底壳验收 **6/6 全过**（2026-12-10 第二轮）：`草图1`(120×80) + `草图2`(130×90) 各标尺寸，加方程 `"D1@草图2" = "D1@草图1" + 10`，改 `D1@草图1` 120→140 后法兰自动跟到 150，bbox **150×90×45**、体积 108,509.8 mm³、特征树 33 项、重建零错误。交付件 `assets\gear\仪表盒底壳-参数化150.SLDPRT`
 - **方程语法的坑**：`Add2` 要求式子里的尺寸名带英文双引号；写成命名方程（如 `长度 = 140`，名字不带引号）会 `EQUATION_FAILED` / 返 -1。通道一直是通的，是语法问题
