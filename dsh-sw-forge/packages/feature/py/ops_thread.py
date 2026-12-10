@@ -108,16 +108,24 @@ def _geom(key, cl):
     d, p = key
     row = THREAD_SPECS[key]
     h_ext = (d - row["d3"]) / 2.0                 # 公称牙深 0.6134P
-    w_top = 0.875 * p                             # 槽口（大径侧）
-    w_bot_ext = w_top - 2 * h_ext * TAN30         # 槽底（小径侧）= P − 牙底宽
+    w_top = 0.875 * p                             # 槽口（大径侧 / 内螺纹孔壁侧）
+    w_bot_ext = w_top - 2 * h_ext * TAN30         # 外螺纹槽底（小径侧）
     d_blank = d - cl                              # 外螺纹毛坯直径
     d_bore = row["d1"] + cl                       # 内螺纹底孔直径
-    h_int = (d - d_bore) / 2.0                    # 内螺纹牙深
-    w_bot_int = w_top - 2 * h_int * TAN30         # 内螺纹槽底（大径侧）
+    # 内螺纹牙深由底孔决定 —— 这不是妥协，是 GB/T 197 的口径：
+    # 内螺纹大径 D 就等于公称 d（牙根停在 r=d/2），小径被底孔放大到 d1+cl，
+    # 牙自然变浅（M10×1.5 + 0.15 时 0.737，比外螺纹浅 0.18）。
+    # 曾试过"牙型整体径向平移 cl/2"把牙深做成恒等 0.92，结果扫掠直接返回 None：
+    # 消融显示病根是槽底宽（0.92 深时 = 0.2501），不是深度 ——
+    # h0.737/w0.4615 成功、h0.920/w0.4615 也成功、h0.920/w0.2501 与 h0.850/w0.3302 全失败。
+    # 槽底一旦窄过约 0.35 mm，InsertCutSwept4 就拒切（见 tests/scripts/dbg12.py）。
+    h_int = (d - d_bore) / 2.0
+    w_bot_int = w_top - 2 * h_int * TAN30
     return {
         "d": d, "p": p, "d2": row["d2"], "d1": row["d1"], "d3": row["d3"],
         "h_ext": h_ext, "w_top": w_top, "w_bot_ext": w_bot_ext,
         "d_blank": d_blank, "d_bore": d_bore, "h_int": h_int, "w_bot_int": w_bot_int,
+        "d_root_int": d_bore + 2 * h_int,          # 内螺纹牙根直径 = d（公称大径）
         "clearance": cl,
     }
 
@@ -389,11 +397,13 @@ def _geom_out(g):
         "d_mm": g["d"], "p_mm": g["p"], "d2_mm": g["d2"],
         "d1_mm": g["d1"], "d3_mm": g["d3"],
         "dBlankMm": round(g["d_blank"], 4), "dBoreMm": round(g["d_bore"], 4),
+        "dRootIntMm": round(g["d_root_int"], 4),
         "hExtMm": round(g["h_ext"], 4), "hIntMm": round(g["h_int"], 4),
         "grooveTopMm": round(g["w_top"], 4),
         "grooveBotExtMm": round(g["w_bot_ext"], 4),
         "grooveBotIntMm": round(g["w_bot_int"], 4),
         "crestMm": round(g["p"] - g["w_top"], 4),
+        "radialGapMm": round((g["d_bore"] - g["d_blank"]) / 2.0, 4),
         "twist": TWIST, "draftScale": SCALE,
     }
 
