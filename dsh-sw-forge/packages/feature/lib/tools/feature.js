@@ -497,5 +497,99 @@ export function makeFeatureTools({ call }) {
     },
   }))
 
+  // ------------------------------------------------------------- 实体螺纹
+  tools.push(defineTool({
+    name: 'sw_feat_thread',
+    description:
+      '做真实三维螺纹（自研螺旋扫掠切除，不依赖 Toolbox / 螺纹特征向导）。' +
+      'mode=external 自带毛坯圆柱再切螺旋牙槽（螺栓、丝杆）；' +
+      'mode=internal 在已有实体上先打底孔再切螺旋牙槽（螺母、螺纹孔），positions 给每个孔心 [x, y, z] mm。' +
+      'fit_clearance_mm 是配合间隙（默认 0.15，面向 3D 打印）：外螺纹毛坯缩到 d−cl、内螺纹底孔放大到 d1+cl，两件配合总间隙 = cl。' +
+      'spec 写 M10x1.5，只写 M10 则按粗牙。M10×1.5 实测：外螺纹体积偏差 +0.26%、内螺纹 +0.02%。',
+    parameters: {
+      type: 'object',
+      properties: {
+        spec: { type: 'string', description: '螺纹规格，如 M10x1.5（省略螺距按粗牙）' },
+        mode: {
+          type: 'string',
+          enum: ['external', 'internal'],
+          description: 'external=外螺纹（默认），internal=内螺纹孔',
+        },
+        length_mm: { type: 'number', description: '螺纹长度 / 孔深，毫米，默认 20' },
+        fit_clearance_mm: {
+          type: 'number',
+          description: '配合间隙，毫米，默认 0.15；给 0 即公称紧配',
+        },
+        positions: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 3,
+            maxItems: 3,
+          },
+          description: 'internal 必填：孔心 [x, y, z] mm（孔轴沿 +Z，从该面往里打穿）',
+        },
+        ...docProp,
+      },
+      required: ['spec'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 240_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('thread', args, exec)
+        const g = d.geometry ?? {}
+        const lines = [`${d.message}`]
+        lines.push(
+          `牙型：槽口 ${g.grooveTopMm} mm（${(g.grooveTopMm / g.p_mm).toFixed(3)}P）、` +
+          `牙顶 ${g.crestMm} mm（${(g.crestMm / g.p_mm).toFixed(3)}P）、` +
+          `牙深 外 ${g.hExtMm} / 内 ${g.hIntMm} mm，扭转=随路径（锁定）`)
+        if (d.mode === 'external') {
+          lines.push(`毛坯 Ø${g.dBlankMm} × ${d.lengthMm} mm，切除特征 ${d.cutFeatureCount} 个`)
+          lines.push(`解析体积 ${d.analyticVolumeMm3} mm³（切除 ${d.threadCutMm3} mm³）`)
+        } else {
+          lines.push(
+            `底孔 Ø${g.dBoreMm} × ${d.lengthMm} mm（${d.boreFeature}），` +
+            `${d.count} 个孔，切除特征 ${d.cutFeatureCount} 个`)
+          lines.push(`每孔螺纹切除 ${d.threadCutMm3Each} mm³`)
+        }
+        for (const f of d.features ?? []) {
+          if (f.name) lines.push(`  ${f.role}：${f.name}`)
+        }
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  tools.push(defineTool({
+    name: 'sw_feat_thread_table',
+    description: '查内置实体螺纹规格表（GB/T 197 公制螺纹：大径 d、中径 d2、小径 d1、底径 d3、螺距 P）。',
+    parameters: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 30_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('thread_table', args, exec)
+        const lines = [`${d.standard}（${d.message}）`]
+        for (const [name, s] of Object.entries(d.specs ?? {})) {
+          lines.push(
+            `  ${name}：d${s.d} / d2 ${s.d2} / d1 ${s.d1} / d3 ${s.d3}，牙深 ${((s.d - s.d3) / 2).toFixed(4)}`)
+        }
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
   return tools
 }
