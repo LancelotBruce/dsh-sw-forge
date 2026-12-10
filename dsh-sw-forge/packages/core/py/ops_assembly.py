@@ -329,17 +329,12 @@ def _plane_ref(doc, comp, plane):
 def _empty_callout():
     """SelectByID2 的 Callout 入参：必须是**空 DISPATCH**。
 
-    2026-12-10 实测（同一份文档上逐个试）：
-      None / pythoncom.Empty / VARIANT(VT_EMPTY) / VARIANT(VT_NULL)
-        → 全部 -2147352571「类型不匹配」，subcode 8（就是 Callout 这一位）
-      VARIANT(VT_DISPATCH, None) → True
-    sw_com 注释 10 里 SaveAs 的 ExportData 也是同一个坑。缓存复用，别每次新建。
+    配方与实测矩阵已收敛到 `sw_com.empty_dispatch()`（同一份文档上逐个试：
+    None / pythoncom.Empty / VARIANT(VT_EMPTY) / VARIANT(VT_NULL) 全部
+    -2147352571「类型不匹配」subcode 8；只有 VARIANT(VT_DISPATCH, None) 通）。
+    这里只做转发，不在本地再建一份缓存，免得两处配方日后漂移。
     """
-    if not hasattr(_empty_callout, "_v"):
-        import pythoncom
-        from win32com.client import VARIANT
-        _empty_callout._v = VARIANT(pythoncom.VT_DISPATCH, None)
-    return _empty_callout._v
+    return sw_com.empty_dispatch()
 
 
 def _selection_count(doc):

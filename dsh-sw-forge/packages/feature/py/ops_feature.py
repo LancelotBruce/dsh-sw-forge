@@ -24,9 +24,6 @@
 import math
 import os
 
-import pythoncom
-from win32com.client import VARIANT
-
 import sw_com
 from sw_forge_runtime import _sw, _target_doc, _need, _abs_path, log
 
@@ -40,17 +37,21 @@ TYPEWANT_FACE = 2
 # ------------------------------------------------------------ 辅助：选择
 
 def _null_dispatch():
-    """VT_DISPATCH 的空 VARIANT，pywin32 不会把 None marshal 成 VT_NULL。"""
-    return VARIANT(pythoncom.VT_DISPATCH, None)
+    """VT_DISPATCH 的空 VARIANT（配方收敛到 sw_com.empty_dispatch，别本地另建）。"""
+    return sw_com.empty_dispatch()
 
 
-def _select_face(face):
-    """选中一张面。优先 Select4(False, null)，失败退回 Select2(False, 0)。"""
+def _select_face(face, append=False):
+    """选中一张面。append=True 追加到当前选择集（拔模这类多面特征要用）。
+
+    优先 Select4(append, 空 DISPATCH)，失败退回 Select2(append, 0)。
+    注意 2026-12-10 前的实现把 append 写死成 False，多面选择会被逐次覆盖。
+    """
     try:
-        return bool(face.Select4(False, _null_dispatch()))
+        return bool(face.Select4(bool(append), _null_dispatch()))
     except Exception:  # noqa: BLE001
         try:
-            return bool(face.Select2(False, 0))
+            return bool(face.Select2(bool(append), 0))
         except Exception:  # noqa: BLE001
             return False
 
