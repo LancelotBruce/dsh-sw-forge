@@ -1187,8 +1187,10 @@ def ref_plane(doc, on: str = "front", distance_mm: float = 50.0, flip: bool = Fa
     `on` 认 front/top/right 或已存在基准面的名字（`_pick_plane` 同一套）。
     偏移量单位 mm，`flip=true` 取反方向。
 
-    纪律：`before` 必须在选中之前取——选完对象再读特征树会长时间阻塞
-    （拔模 2026-12-10 实测 100 s+），InsertRefPlane 会被饿死。
+    纪律：任何需要"新特征叫什么"的地方都走 `GetLastFeatureAdded`，别再读整棵树。
+    `feature_names` 一次 40–300 s（螺旋线或在场实体时更久），会把 COM 调用饿死；
+    2026-12-10 已把 ref_plane/sketch/sketch_on_face/extrude/revolve/loft/hole/build
+    里的前后差集全部摘掉。
     约束常量 8 = swRefPlaneReferenceConstraint_Distance，距离单位是米。
 
     约束常量表（2026-12-10 从 `swconst.tlb` 直接 dump 出来的，别再猜）：
@@ -1530,18 +1532,18 @@ def _sketch_matrix(sm):
 def _model_to_sketch_local(mat16, pts_mm):
     """模型空间 mm 点 → 草图局部 mm 点。
 
-    矩阵本身用米，点先除 MM 再乘回去；行向量约定：sketch = model × R + t。
-    **布局按 `_sketch_to_model` 的实测结论**：[0..8] 是 3×3 旋转（行主序）、
-    [9..11] 是平移。早先按 4 列切（mat16[i*4:i*4+4]）读到的是错行，
-    平移还会被当成 1 米加到 X 上——2026-12-10 连下标 dump 后才改正。
+    矩阵本身用米、点用 mm，所以平移先 `/MM` 换成 mm 再算；行向量约定：
+    sketch = model × R + t。**布局按 `_sketch_to_model` 的实测结论**：[0..8] 是
+    3×3 旋转（行主序）、[9..11] 是平移。早先按 4 列切（`mat16[i*4:i*4+4]`）读到的是
+    错行、平移被当成 1 米；另有 `x/MM` 把 mm 放大 1000 倍的老毛病，靠结尾 `*MM`
+    勉强抵消、但让平移彻底失效（纯旋转面看着对，一换面就错位）。2026-12-10 一起改正。
     """
     r = [mat16[0:3], mat16[3:6], mat16[6:9]]
-    t = [mat16[9], mat16[10], mat16[11]]
+    t = [mat16[9] / MM, mat16[10] / MM, mat16[11] / MM]
     out = []
     for raw in pts_mm:
         x, y, z = [float(v) for v in raw] + [0.0] * (3 - len(raw))
-        x, y, z = x / MM, y / MM, z / MM
-        out.append([(x * r[0][j] + y * r[1][j] + z * r[2][j] + t[j]) * MM
+        out.append([x * r[0][j] + y * r[1][j] + z * r[2][j] + t[j]
                     for j in range(3)])
     return out
 
@@ -1570,7 +1572,6 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None):
             picked = False
     if not picked:
         raise SwError("COM_ERROR：选不中目标面")
-    before = set(feature_names(doc))
     sm = doc.SketchManager
     try:
         _value(sm, "InsertSketch", True)
@@ -1596,25 +1597,27 @@ def sketch_on_face(doc, point_mm=None, normal=None, entities=None):
             _value(sm, "InsertSketch", True)  # 退出，别把 SW 留在草图里
         except Exception:  # noqa: BLE001
             pass
-        leftover = [n for n in feature_names(doc) if n not in before]
+        leftover = []
+        try:
+            junk = _value(doc.Extension, "GetLastFeatureAdded")
+            if junk is not None:
+                leftover = [str(_value(junk, "Name"))]
+        except Exception:  # noqa: BLE001
+            leftover = []
         if leftover:
             rollback(doc, leftover)
         raise
     _value(sm, "InsertSketch", True)
-    created = [n for n in feature_names(doc) if n not in before]
+    # 同 sketch()：退出后直接问最后特征，不做树差集（固态件在场时一次读树 ~200 s）
     new_sketch = ""
-    for candidate in created:
-        feat = find_feature(doc, candidate)
-        if feat is None:
-            continue
-        try:
-            if str(_value(feat, "GetTypeName2")) == "ProfileFeature":
-                new_sketch = candidate
-                break
-        except Exception:  # noqa: BLE001
-            continue
+    try:
+        feat = _value(doc.Extension, "GetLastFeatureAdded")
+        if feat is not None and str(_value(feat, "GetTypeName2")) == "ProfileFeature":
+            new_sketch = str(_value(feat, "Name"))
+    except Exception:  # noqa: BLE001
+        new_sketch = ""
     if not new_sketch:
-        raise SwError("COM_ERROR：面上草图退出后特征树里没看到新草图")
+        raise SwError("COM_ERROR：面上草图退出后没拿到新草图特征（最后特征不是草图）")
     return {
         "op": "sketch_face",
         "face_normal": found["normal"],
@@ -1707,7 +1710,6 @@ def extrude(
     if not _select(profile):
         raise SwError("COM_ERROR：选不中草图")
     depth = float(depth_mm) * MM
-    before = set(feature_names(doc))
     fm = doc.FeatureManager
     feature = None
     attempts: list[str] = []
@@ -1766,9 +1768,16 @@ def extrude(
             "COM_NULL：SW 没有生成特征（" + "；".join(attempts) + "）。"
             "常见原因：草图没有封闭轮廓、草图被别的特征吃掉、或选中的不是草图"
         )
-    created = [n for n in feature_names(doc) if n not in before]
-    name = created[0] if created else ""
-    feat = find_feature(doc, name) if name else feature
+    # 不再做前后树差集：`feature_names` 每次都是整棵树（含实体文件夹子特征），
+    # 2026-12-10 实测一个盒子件上读一次 ~80 s，两次就把拉伸拖到 158 s。
+    name = ""
+    feat = None
+    try:
+        feat = _value(doc.Extension, "GetLastFeatureAdded")
+        if feat is not None:
+            name = str(_value(feat, "Name"))
+    except Exception:  # noqa: BLE001
+        feat = None
     try:
         feat_type = str(_value(feat, "GetTypeName2")) if feat is not None else ""
     except Exception:  # noqa: BLE001
@@ -1827,7 +1836,6 @@ def revolve(
     except Exception:  # noqa: BLE001
         profile_name = sketch_name
     fm = doc.FeatureManager
-    before = set(feature_names(doc))
     attempts: list[str] = []
     feature = None
     # 方向试错：绕中心线反向起转在真机上是常见失败源（轮廓在轴的哪一侧决定方向），
@@ -1873,7 +1881,7 @@ def revolve(
         "sketch": profile_name,
         "angle_deg": angle,
         "attempts": attempts,
-        "newFeatures": [n for n in feature_names(doc) if n not in before],
+        "newFeatures": [fname] if fname else [],
         "message": "旋转 %s°：%s" % (angle, fname or "(未命名特征)"),
     }
 
@@ -1891,8 +1899,7 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
         if len(sketches) < 2:
             raise SwError("BAD_REQUEST：放样至少要两张草图（或显式传 profiles）")
         names = sketches[-2:]
-    # 同 sweep：放样也是"选完轮廓再读树会阻塞"，先把 before 取出来。
-    before = set(feature_names(doc))
+    # 同 sweep：不再做前后树差集（读一次树可能几十秒），成功后直接问最后特征。
     _clear_selection(doc)
     for index, name in enumerate(names):
         if not select_by_id2(doc, name, "SKETCH", append=index > 0):
@@ -1909,12 +1916,13 @@ def loft(doc, profiles: list[str] | None = None) -> dict[str, Any]:
             "LOFT_FAILED：SolidWorks 没能放样 %s。轮廓要闭合、在不同平面上，顺序要对。"
             % " → ".join(names)
         )
+    lname = str(_value(feature, "Name"))
     return {
         "ok": True,
-        "name": str(_value(feature, "Name")),
+        "name": lname,
         "type": "loft",
         "profiles": names,
-        "newFeatures": [n for n in feature_names(doc) if n not in before],
+        "newFeatures": [lname],
         "message": "放样 %d 个轮廓" % len(names),
     }
 
@@ -2016,7 +2024,6 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
         raise SwError("BAD_REQUEST：steps 不能为空")
     if len(steps) > 60:
         raise SwError("BAD_REQUEST：一次最多 60 步")
-    before = set(feature_names(doc))
     created: list[dict[str, Any]] = []
     started = time.perf_counter()
     try:
@@ -2103,12 +2110,12 @@ def build(doc, steps: list[dict[str, Any]], atomic: bool = True) -> dict[str, An
         report["duration_ms"] = int((time.perf_counter() - started) * 1000)
         return report
 
-    after = set(feature_names(doc))
     report = {
         "ok": True,
         "doc": doc_title(doc),
         "created": created,
-        "newFeatures": [n for n in feature_names(doc) if n not in before and n in after],
+        # 新特征名直接取各步回包，不再做整树差集（读一次树几十秒到几分钟）
+        "newFeatures": [c.get("name") for c in created if c.get("name")],
         "duration_ms": int((time.perf_counter() - started) * 1000),
     }
     report.update(geometry_snapshot(doc))
@@ -2648,15 +2655,16 @@ def hole(doc, points, diameter_mm, end="through_all", depth_mm=None) -> dict[str
         raise SwError("BAD_REQUEST：end 只能是 through_all / blind")
     if end == "blind" and depth_mm is None:
         raise SwError("BAD_REQUEST：blind 孔需要 depth_mm")
-    before = set(feature_names(doc))
     sm = doc.SketchManager
     sm.InsertSketch(True)
     counts = _draw_entities(sm, [
         {"type": "circle", "center": list(points[0]), "diameter": float(diameter_mm)}
     ])
     sm.InsertSketch(True)
-    created = [n for n in feature_names(doc) if n not in before]
-    if not created:
+    # 新草图 = 刚退出草图后 SW 加进来的最后一个特征，不读整树
+    sketch_feat = _value(doc.Extension, "GetLastFeatureAdded")
+    created = [str(_value(sketch_feat, "Name"))] if sketch_feat is not None else []
+    if not created or not created[-1]:
         raise SwError("COM_NULL：草图圆没建出来")
     profile = find_feature(doc, created[-1])
     if profile is None:
@@ -2682,10 +2690,14 @@ def hole(doc, points, diameter_mm, end="through_all", depth_mm=None) -> dict[str
     if feature is None:
         rollback(doc, created)
         raise SwError("COM_NULL：孔的切除没生成")
-    names = [n for n in feature_names(doc) if n not in before]
+    cut_name = ""
+    try:
+        cut_name = str(_value(feature, "Name"))
+    except Exception:  # noqa: BLE001
+        cut_name = ""
     return {
         "op": "hole",
-        "name": names[-1] if names else "",
+        "name": cut_name,
         "sketch": created[-1],
         "diameter_mm": float(diameter_mm),
         "end": end,

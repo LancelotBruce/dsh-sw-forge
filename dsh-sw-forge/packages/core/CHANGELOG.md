@@ -59,6 +59,23 @@
   数值扫描的管状体真值是 23×23×52.963（Z 完全吻合，XY 各多 3.09）—— 曲面件的 box 偏松，
   判断体积/形状以质量属性为准。
 
+### 修复（extrude/revolve/loft/hole/build 也去掉了整树差集，2026-12-10）
+- 上一段只清了 `sketch` / `ref_plane` / `sketch_on_face`，`extrude()` 里还留着
+  `before = set(feature_names(doc))` + 尾部 `created = [n for n in feature_names(doc) if n not in before]`，
+  两次整树读就是"盒子拉伸 158 s"和"通孔切除 >350 s"的真因（当时误判成 SW 重建慢）。
+- 改法统一：删 `before`，成功后 `doc.Extension.GetLastFeatureAdded` 取名字（再 `GetTypeName2` 校验类型）；
+  `revolve` / `loft` / `hole` 的 `newFeatures` 改为回包自身名字；`build()` 的 `newFeatures`
+  直接由各步 `created[i]["name"]` 汇总。`ops` 层参数与回包字段全不变（42 工具 / 43 op）。
+- 实测（`probe_sketch_face_regress.py`，零件20，40×40×20 盒子 + 顶面 Φ10 通孔）：
+  盒子拉伸 **161.1 s → 4.2 s**（其中拉伸本身 1.5 s）；通孔切除仍在 **89 s** 但已确认是
+  `FeatureCut4` 自身的四次方向试错 + 重建，不再是读树。
+- **通孔数值一次吻合**：V = 30429.204 mm³，理论 32000 − π·5²·20 = 30429.204，比值 **1.0000**。
+  这也是 `sketch_on_face` 坐标改写（`_model_to_sketch_local` 矩阵布局 + `_sketch_to_model`）的首次
+  实机切除验收——此前只在实测矩阵上做过已知答案往返。面内圆心落在盒顶面正中 (0,0,20)，
+  法向朝外，through_all 照常切透。
+- 顺手改掉 `ref_plane` docstring 里"`before` 必须在选中之前取"的旧纪律（已不适用），
+  换成"要新特征名一律走 `GetLastFeatureAdded`"。
+
 
 ### 修复（草图坐标与选择后读树，2026-12-10）
 - **2 维草图坐标按"草图平面内 (u, v)"解释**，不再当模型 (x, y)：`_project_entities` 里
