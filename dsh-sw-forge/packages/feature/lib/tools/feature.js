@@ -1,5 +1,5 @@
 /**
- * 特征工具的七个 op。
+ * 特征工具的十一个 op。
  *
  * 共同前提（都写进 description，模型不用猜）：
  *   1. SolidWorks 已经开着，并且活动文档是一个零件。
@@ -381,6 +381,116 @@ export function makeFeatureTools({ call }) {
       try {
         const d = await call('feat_edit', args, exec)
         return { text: `特征 "${d.feature}" 已改：${d.changed.join('，')}；${d.message}` }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  // ------------------------------------------------------------- 标准孔（路线 B）
+  tools.push(defineTool({
+    name: 'sw_feat_hole_std',
+    description:
+      '按国家标准做标准孔（自研参数化，不依赖 Toolbox / 异型孔向导）。' +
+      'type=counterbore 为柱形沉孔（内六角圆柱头螺钉 GB/T 70.1），type=through 为光面通孔。' +
+      'positions 一次传多个点时，所有通孔圆画在同一张草图一次贯通切除、所有沉孔圆画在第二张草图一次定深切除，' +
+      '所以 1 个孔和 10 个孔特征树都只多 2 个切除特征。单位 mm。' +
+      '档位：M3/M4/M5/M6/M8/M10/M12；配合 fit=close/medium/loose 决定通孔径（GB/T 5277）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        type: {
+          type: 'string',
+          enum: ['counterbore', 'through'],
+          description: 'counterbore=柱形沉孔（默认），through=只打通孔',
+        },
+        standard: { type: 'string', description: '标准号，默认 GB/T 70.1' },
+        size: {
+          type: 'string',
+          enum: ['M3', 'M4', 'M5', 'M6', 'M8', 'M10', 'M12'],
+          description: '螺纹规格，决定通孔径与沉孔径',
+        },
+        fit: {
+          type: 'string',
+          enum: ['close', 'medium', 'loose'],
+          description: '配合等级，默认 medium（精/中/粗装配）',
+        },
+        positions: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'array',
+            items: { type: 'number' },
+            minItems: 3,
+            maxItems: 3,
+          },
+          description: '孔位点，模型空间 [x, y, z] mm，都在同一张面上',
+        },
+        face_point_mm: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '打孔面上的锚点，缺省取 positions 形心',
+        },
+        face_normal: {
+          type: 'array',
+          items: { type: 'number' },
+          minItems: 3,
+          maxItems: 3,
+          description: '打孔面法向（可选，多个同法向面时用来消歧）',
+        },
+        through_dia_mm: { type: 'number', description: '覆盖通孔径（毫米）' },
+        cb_dia_mm: { type: 'number', description: '覆盖沉孔径（毫米）' },
+        cb_depth_mm: { type: 'number', description: '覆盖沉孔深（毫米）' },
+        ...docProp,
+      },
+      required: ['size', 'positions'],
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 180_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('hole_std', args, exec)
+        const lines = [
+          `${d.message}`,
+          `通孔径 Ø${d.throughDiaMm} mm（${d.fit}），切除特征 ${d.cutFeatureCount} 个`,
+        ]
+        if (d.cbDiaMm) lines.push(`沉孔 Ø${d.cbDiaMm} × 深 ${d.cbDepthMm} mm`)
+        for (const f of d.features ?? []) {
+          lines.push(`  ${f.role === 'through' ? '通孔' : '沉孔'}：${f.name}（草图 ${f.sketch}）`)
+        }
+        lines.push(`孔位：${(d.holes ?? []).map((h) => `${h.id}${fmtPt(h.position_mm)}`).join('  ')}`)
+        return { text: lines.join('\n') }
+      } catch (error) {
+        return failure(error)
+      }
+    },
+  }))
+
+  tools.push(defineTool({
+    name: 'sw_feat_hole_table',
+    description: '查内置标准孔规格表（GB/T 70.1 的 M3–M12：三档通孔径 d、沉孔径 D、沉孔深 h）。',
+    parameters: {
+      type: 'object',
+      properties: {
+        standard: { type: 'string', description: '标准号，默认 GB/T 70.1' },
+      },
+      additionalProperties: false,
+    },
+    output: textOnly,
+    timeoutMs: 30_000,
+    async execute(args, exec) {
+      try {
+        const d = await call('hole_table', args, exec)
+        const lines = [`${d.standard}（${d.fits.join(' / ')}）`]
+        for (const [size, s] of Object.entries(d.specs ?? {})) {
+          lines.push(
+            `  ${size}：通孔 ${s.through.close}/${s.through.medium}/${s.through.loose}，` +
+            `沉孔 Ø${s.cb_dia} 深 ${s.cb_depth}（头 dk${s.dk} k${s.k}）`)
+        }
+        return { text: lines.join('\n') }
       } catch (error) {
         return failure(error)
       }

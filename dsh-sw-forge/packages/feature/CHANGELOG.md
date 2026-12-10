@@ -2,6 +2,34 @@
 
 > **版本口径（2026-12-10）**：本包与另四包统一记 `0.1.4`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
 
+## [未发布] - 2026-12-11（标准孔路线 B：`hole_std` / `hole_table`）
+
+### 背景（为什么不走 HoleWizard5）
+本机 SW2024 的异型孔向导**环境缺件**，实测证据链：
+- `GetHoleStandardsData` 能读出标准表，`GB` 的标准索引 = 13；
+- `GetFastenerTypes` 对 GB / ANSI Inch / ANSI Metric / ISO / DIN **全部返回 False**；
+- `GetFastenerTableTypes("GB", 0..3)` 全 False；
+- `HoleWizard5`（27 参）在 6 个可用孔类型档位 × 2 种选择顺序下**全部返回 None，且只耗 0.1 s**（快速失败）；
+- 选择集已排除嫌疑：草图点 True、面 True、`GetSelectedObjectCount2(-1)` = 2；
+- 根因：Toolbox add-in 未注册（注册表 Addins 仅 5 项，无 Toolbox），但 `D:\SOLIDWORKS Data` 与 `SwToolbox.dll` 都在。
+
+强挂注册表属高风险动作（破解版易状态漂移），改为**几何等效路径**，精度已在 M6 柱形沉孔验收：
+解析切除 1049.1663 mm³ → 板 48000 实测 46950.8337，偏差 −0.0000%。
+
+### 新增
+- `hole_std`（对外工具 `sw_feat_hole_std`）：GB/T 70.1 柱形沉孔 / 光面通孔。
+  - 规格表 M3–M12：通孔径三档（close/medium/loose，走 GB/T 5277），沉孔径 D 与沉孔深 h 按螺钉头 dk/k 加余量；`through_dia_mm` / `cb_dia_mm` / `cb_depth_mm` 可覆盖。
+  - **多点批处理**：所有通孔圆同一张草图一次 `through_all`，所有沉孔圆第二张草图一次定深 h → 1 孔与 10 孔都只多 **2 个切除特征**。
+  - 特征命名带标准与规格（`Ø6.6通孔-GBT 70.1-M6` / `Ø11沉孔深6-GBT 70.1-M6`），回包附 `dfmHoles`（id/直径/深度）可直接喂 `dfm_review`，补 `holesAuto=0` 的短板。
+  - 沉孔草图锚点会自动沿 x/y 平移重试，避免面心落在刚切掉的通孔里导致选面失败。
+- `hole_table`（对外工具 `sw_feat_hole_table`）：整表吐出规格，供前端/文档/校验。
+
+### 实测（2026-12-11）
+- G13：60×40×20 板 + 3×M6 medium 柱形沉孔 → V=44852.501152（解析同值，Δ 0.0000%），切除特征 2 个，孔 tool-call 内耗时 4.7 s；
+- G14：60×40×20 板 + 2×M8 loose 通孔（Ø10）→ V=44858.407（解析 48000−2·π·25·20），切除特征 1 个；
+- 全量 G01–G14：**14/14 PASS，总耗时 64.8 s**，无遗留文档。
+- 桥 op 总数：46 → **48**（core 22 / feature 11 / surface 6 / mesh 4 / param 5）。
+
 ## [未发布] - 2026-12-10（螺旋线 feat_helix）
 
 ### 修复（线性阵列 `feat_pattern` 288 s → 0.73 s，2026-12-10）
