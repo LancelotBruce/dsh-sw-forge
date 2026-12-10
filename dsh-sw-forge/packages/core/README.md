@@ -5,8 +5,8 @@ SolidWorks 插件，给 DeepSeek Harness 用。**系列里的核心包**。
 五个包共用一条 Python 通道、一个 SolidWorks 实例：
 
 ```
-dsh-sw-forge            文档 / 建模 / 检查 / 装配   19 个工具   ← 本包，通道归它管
-dsh-sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列     8 个工具
+dsh-sw-forge            文档 / 建模 / 检查 / 装配 / DFM / 工程图   25 个工具   ← 本包，通道归它管
+dsh-sw-forge-feature    圆角 / 倒角 / 抽壳 / 拔模 / 阵列 / 孔 / 螺纹    13 个工具
 dsh-sw-forge-surface    曲面                        6 个工具
 dsh-sw-forge-mesh       网格与逆向                   3 个工具（+1 封存）
 dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具
@@ -21,7 +21,7 @@ dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具
 
 ---
 
-## 十九个工具
+## 二十五个工具
 
 | 工具 | 用途 |
 | --- | --- |
@@ -38,11 +38,17 @@ dsh-sw-forge-param      参数 / 配置 / 方程式          5 个工具
 | `sw_forge_log_mark` | 往流水账里插一条人工标记，不动模型 |
 | `sw_gate_census` | 只读清点：文档总数、空壳、未保存、按类型分布、本桥建的、内存、最近 op 耗时 |
 | `sw_forge_dimension` | 自动打草图尺寸（AutoDimension2 基准线法），`sketch` 指定草图，失败回落只读核对 |
-| `sw_forge_sketch_face` | 在实体面上建草图（已注册，待一次会话验收） |
-| `sw_forge_assembly` | 装配：插零件/子装配、固定浮动、组件账 |
+| `sw_forge_sketch_face` | 在实体面上建草图（2026-12-10 实机验收：顶面 Φ10 通孔 V=30429.204，比值 1.0000） |
+| `sw_forge_assembly` | 装配：插零件/子装配、固定浮动、组件账、`mate` 建配合（基准面或**实体面**：圆柱/平面几何谓词） |
 | `sw_forge_interference_detection` | 干涉检测：重叠组件对与重叠体积 |
 | `sw_forge_bill_of_materials` | BOM：按文件+配置聚合，数量与质量 |
 | `sw_forge_design_study` | 参数扫描：改尺寸→重建→读体积，≤50 变体，结束恢复原值 |
+| `sw_dwg_view` | 工程图四视图：已存盘零件 → A4 图纸，本地化视图名候选链 + 1:1 比例，可 `save` 落盘 |
+| `sw_dwg_title` | 标题栏：`SetupSheet5` 复位图纸比例 + 写「名称/代号/材料」 |
+| `sw_dwg_annotate` | 模型尺寸导入（`InsertModelAnnotations4`），`markModel` 可先批量标记 |
+| `sw_dwg_section` | 剖视图：父视图上画剖切线 → 「剖面视图 A-A」，可设深度与自由放置 |
+| `sw_forge_dfm_review` | 工艺自检：壁厚/成型空间/悬垂/孔径/折弯/割缝，内置 4 档（bambu-x1c / fdm-generic / sla / cnc-3axis），`status` 恒为 `review_required` 或 `blocked` |
+| `sw_forge_dfm_profiles` | 列出内置工艺档位与阈值指纹，纯文件读取 |
 
 **一个零件的完整流程是 `new → build → inspect → save → close`。** 不 close 就一直占着内存，
 一个零件约 1.6 GB。
@@ -203,7 +209,7 @@ packages/core/
 │     └─ gate.js          sw_gate_census
 └─ py/
    ├─ forge_server.py     主循环 + op 自动发现 + 文档预算守卫 + 归属簿 + _reclaim
-   ├─ ops_doc.py          十个 op
+   ├─ ops_doc.py          十四个 op
    └─ sw_com.py           COM 层（取自 dsh-sw-drawing，已验证）
 ```
 
@@ -279,7 +285,7 @@ npm install D:\DSH-MODELING\repo\dsh-sw-forge\packages\core
 ## 状态
 
 0.1.0 的 JS 侧和 Python 侧都过了一轮冒烟：24 个 JS 文件 `node --check`、6 个 Python 文件 `py_compile`、一行 JSON 往返、
-带上三个功能包的 `py/` 目录时 **23 个 op 全被自动发现**（8 + 6 + 4 + 5）。
+带上功能包的 `py/` 目录时 op 会被自动发现，**12-11 实测全桥 53 个 op**（core 25：doc 14 + log 2 + dfm 2 + drawing 3 + assembly 4；feature 13：9 + hole_std 2 + thread 2；surface 6；mesh 4；param 5）。
 
 0.2.0 的守卫与清点：离线单测 21 项全过（假 SW 对象），真机拒绝路径也验证过——
 `new` / `open` 在文档超标时返回结构化错误（`DOC_BUDGET_BLANK` / `DOC_BUDGET_TOTAL`），
