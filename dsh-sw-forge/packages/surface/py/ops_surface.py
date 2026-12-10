@@ -83,9 +83,8 @@ def _select_first(ext, name, kinds, mark, append=False, doc=None):
 
 
 def _sheet_bodies(doc):
-    """零件里的曲面体。GetBodies2 拿不到时（本机 pywin32 动态分发返回 None），
-    退到特征树枚举曲面特征：RefSurface 等的名字与它生成的曲面体一致，
-    下游按名字选体的路径不受影响。"""
+    """零件里的曲面体。GetBodies2(1, True) 是可用路径（2026-12-10 二次实测：返回 1 个
+    body，Name 就是曲面特征名）；拿不到时退回特征树枚举曲面特征。"""
     try:
         got = doc.GetBodies2(1, True)  # swSheetBody = 1
         if got:
@@ -146,24 +145,38 @@ def _selection_count(doc):
 
 
 def _surface_names(doc, given):
-    """要选哪些曲面：显式给的优先，否则用同文档里刚建的那个。"""
+    """要选哪些曲面：显式给的优先，否则用同文档里刚建的那个。
+
+    注意：save 另存会改文档标题，按标题记的记忆会失效（2026-12-10 踩过：
+    revolve → save → thicken 直接报 NO_SURFACE_BODY）。所以记忆查不到时退回
+    现场枚举曲面体名，只要文档里只有一个曲面就自动用它。
+    """
     names = [str(n) for n in (given or []) if str(n).strip()]
     if names:
         return names
     last = _LAST_SURFACE.get(_doc_key(doc))
-    return [last] if last else []
+    if last:
+        return [last]
+    fallback = []
+    for body in _sheet_bodies(doc) or []:
+        name = _body_name(body)
+        if name:
+            fallback.append(name)
+    if len(fallback) == 1:
+        return fallback
+    return []
 
 
 def _select_bodies(doc, names, mark=1):
-    """按名字选曲面体特征；返回真正选中的个数。
+    """按名字选曲面体；返回真正选中的个数。
 
     2026-12-10 真机实测矩阵（这台的 pywin32 晚绑定 + SW2024）：
-      GetBodies2(0/1, True/False) 恒 None      —— 拿不到 body 句柄
-      GetSelectedObject6 返回的对象不可调用    —— 拿到的句柄没有方法
-      feature.GetBody/GetBody2                 —— FeatureByName 查不到曲面特征，无从谈起
-      SelectByID2(name, "SURFACEBODY")/SOLIDBODY/BODYFEATURE/REFSURFACE 全 False、count 0
-      SelectByID2(name, "SURFACEBODYFEATURE")  → **COM 返回 False，但 count=1、type=25**
-    所以成败只能看选择集计数，"返回 False" 不能当失败。
+      GetBodies2(1, True)                      → 返回 1 个 body，Name = 曲面特征名
+      SelectByID2(name, "SURFACEBODY")         → ret=True、count=1、type=75  ← 正确路径
+      SelectByID2(name, "SURFACEBODYFEATURE")  → ret=False，但 count=1、type=25（只选到特征）
+      其余 SOLIDBODY / BODYFEATURE / REFERENCECURVES → 选不上
+    旧结论「SURFACEBODY 全 False、count 0」是 Callout 没传空 DISPATCH 造成的假阴性，
+    已由 sw_com.empty_dispatch() 修掉。成败仍看选择集计数，不看返回值。
     """
     targets = _surface_names(doc, names)
     if not targets:
@@ -175,8 +188,16 @@ def _select_bodies(doc, names, mark=1):
     count = 0
     for name in targets:
         before = _selection_count(doc)
-        _select(ext, name, "SURFACEBODYFEATURE", mark, append=count > 0)
-        if _selection_count(doc) > before:
+        # 2026-12-10 二轮实测：SURFACEBODY 才是"选中曲面体"的正确类型
+        # （ret=True、count=1、type=75）；旧写法只用 SURFACEBODYFEATURE，选中的是特征
+        # 而不是体，FeatureBossThicken 拿不到可加厚对象。
+        picked = False
+        for kind in ("SURFACEBODY", "SURFACEBODYFEATURE"):
+            _select(ext, name, kind, mark, append=count > 0)
+            if _selection_count(doc) > before:
+                picked = True
+                break
+        if picked:
             count += 1
         else:
             log("曲面 %s 没选上（选择集计数没变）" % name)
@@ -438,20 +459,21 @@ def surf_thicken(args):
 
     fm = doc.FeatureManager
     # (Thickness, Direction, FaceIndex, FillVolume, Merge, UseFeatScope, UseAutoSelect)
-    # 参数个数 7 是 2026-12-10 逐个数消融出来的（1~6 报「非选择性的参数」，8+ 报「无效的参数数目」）。
+    # 2026-12-10 逐项消融到底：
+    #   ① Thickness 必须给**米**（3 mm → 0.003）；给 3.0 会被当成 3 米，SW 静默返 None；
+    #   ② FillVolume 必须 False；True 时同样静默返 None（哪怕厚度单位给对）。
+    # 两个条件缺一不可，且签名本身（7 参）从 sldworks.tlb 核对过，参数个数没问题。
     feat = fm.FeatureBossThicken(
-        thickness, direction, 0,
-        not bool(args.get("merge", False)),
+        thickness * sw_com.MM, direction, 0,
+        False,
         bool(args.get("merge", False)),
         False, True,
     )
     if feat is None:
         raise sw_com.SwError(
             "THICKEN_NO_BODY：选中了曲面 %s，SW 仍拒绝加厚（厚度 %s mm，方向 %s）。"
-            "根因是选择集里只有「曲面体特征」，拿不到曲面体/面句柄 —— "
-            "GetBodies2 恒 None、GetSelectedObject6 返回的对象没有方法、"
-            "FeatureByName 查不到曲面特征、SelectByID2 的 SURFACEBODY/坐标选面、"
-            "SelectByRay 都选不中。换实体建模路线，或在 SW 里手工加厚。"
+            "已确认「选中曲面体 + 厚度给米 + FillVolume=False」这条配方在本机可用，"
+            "再失败就说明该曲面的几何不接受这个厚度（自交、闭合壳体、面组不连续）。"
             % (args.get("bodies") or "（同上一步）", thickness, args.get("direction") or "side1")
         )
     return _report(doc, feat)

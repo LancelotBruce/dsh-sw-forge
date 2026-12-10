@@ -2,6 +2,28 @@
 
 > **版本口径（2026-12-10）**：本包与另四包统一记 `0.1.4`；下文的 `0.4.0` / `0.2.0` 是重置前的过程号，只作历史。
 
+## [0.1.4-修复] - 2026-12-10 夜
+
+`surf_thicken` 真机打通（漏斗接管附加题驱动）。此前三次 `SELECT_FAILED` 的根因有三层，逐层剥掉：
+
+### 修复
+
+- `_select_bodies`：选曲面体要用 `SelectByID2(name, "SURFACEBODY")`（ret=True / count=1 / type=75）。
+  旧代码只用 `SURFACEBODYFEATURE`（只选到特征，count=1 / type=25），`FeatureBossThicken` 拿不到可加厚对象。
+  旧结论"SURFACEBODY 全 False、count 0"是 Callout 没传空 DISPATCH 造成的假阴性。
+- 厚度单位：`FeatureBossThicken` 收**米**，`thickness × sw_com.MM`。给 3.0 等于 3 米，SW 静默返 None。
+- `FillVolume` 必须 `False`；`True` 时同样静默返 None（哪怕单位对）。两个条件缺一不可。
+- `_surface_names`：`save` 另存会改文档标题，按标题记的曲面名记忆会失效（revolve → save → thicken 报 `NO_SURFACE_BODY`）。
+  现在查不到记忆就现场用 `GetBodies2(1, True)` 枚举，只有单个曲面时自动采用。
+- `_sheet_bodies` 注释修正：`GetBodies2(1, True)` 在本机可用（返回 1 个 body，`Name` = 曲面特征名），旧注释"恒 None"作废。
+
+### 验证
+
+- 标定：R10×45 圆柱曲面加厚 3 mm → 7,209.96 mm³（解析值 π(10²−7²)·45 = 7,209.6，误差 0.005%），
+  证明 `side1` = 向内、厚度按毫米换算无误。
+- 交付：漏斗接管（顶 Ø60×20 + R10 过渡 + 底 Ø20×15，总高 45，壁厚 3）曲面旋转 → 落盘 → 加厚 →
+  1 实体 0 曲面体、bbox 60×45×60、体积 20,551.35 mm³、特征树 `草图1 → 曲面-旋转1 → 加厚1`。
+
 ## [0.2.0] - 2026-12-06
 
 全量验收（真机 SW2024）六个曲面工具全部跑通，验收中修了三处。
@@ -94,6 +116,7 @@ SW 的 API 里凡是角度参数都是弧度，UI 上才显示成度。Node 侧�
 - `sw_surf_loft` 没有做"轮廓起点对齐"的处理。放样扭曲时用户得自己在草图里调起点。
 - 缝合的 `MaxValueForGapRange` 目前取 `tolerance×10`，是个经验值，没有理论依据。
 - 加厚方向 `side1/side2/both` 映射到 `0/1/2`，**未验证**——如果加厚方向反了，就是这里。
+  （2026-12-10 夜已标定：`side1` = 向内，见本文件顶部 0.1.4-修复 段）
 
 ## [0.3.0] - 计划中
 

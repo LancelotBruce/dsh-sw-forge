@@ -51,7 +51,7 @@
 | `sw_surf_loft` | 多轮廓放样（圆轮廓最稳） |
 | `sw_surf_fill` | 闭合边界补面 |
 | `sw_surf_knit` | 缝合曲面，可缝成实体 |
-| `sw_surf_thicken` | 曲面加厚成实体 |
+| `sw_surf_thicken` | 曲面加厚成实体（12-10 夜打通；`thickness` 传**毫米**，`direction` side1=向内/side2/both） |
 
 ### mesh — `dsh-sw-forge-mesh`（4 个：3 过 + 1 封存，另有 1 项导入行为受限）
 
