@@ -1,0 +1,19 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "fdm-generic",
+  "source": {
+    "type": "generic",
+    "name": "通用桌面 FDM（220×220×250）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["3d_printing"],
+  "description": "常见 i3 结构入门机的能力下界，比具体机台更保守；不知道用什么机器时用它。",
+  "limits": {
+    "buildVolume": [220, 220, 250],
+    "minimumWallThickness": 1.2,
+    "maximumUnsupportedOverhangDeg": 45,
+    "allowedMaterials": ["PLA", "PETG"]
+  }
+}

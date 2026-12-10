@@ -15,6 +15,23 @@
 ---
 
 ## [未发布] - 2026-12-10（重启后验收 + 参数写法兼容）
+### 新增（DFM 工艺自检，2026-12-10）
+`sw_forge_dfm_review` / `sw_forge_dfm_profiles` 两个工具，桥侧 op `dfm_review` / `dfm_profiles`。
+引擎 vendored 自 cadstudio 的 `solidworks-automation-skill`（`py/dfm/`，纯标准库、零 COM），原脚本未改，
+只加了一层"SolidWorks 实测 → NeutralCadDocument"的组装器。
+
+- **包络优先走 B-Rep 证据**：`GetPartBox` + `.SLDPRT` 文件 SHA-256 绑定，文档未落盘时降级为参数估算，
+  并在报告 `limitations` 里标明——不把参数估算冒充实体测量。
+- **内置 4 个工艺档**：`fdm-bambu-x1c` / `fdm-generic` / `sla-generic` / `cnc-3axis`，
+  每档都带 `sha256` 指纹；多档按能力交集合并（最小要求取严、最大能力取小）。
+- **性能坑**：自动孔识别原本走 `sw_com.tree_items`，11 个特征花 **156 s**（DFM 整体 227 s）。
+  改用 `FeatureManager.GetFeatures(True)` 读顶层同一棵树只要 **0.28 s**——切除/异型孔本就是顶层特征。
+  实测 DFM 单次 227 s → **0.28 s**。
+- **实机验收**（G05 同款件 40×40×20 + Φ10 通孔，V=30429.204）：
+  合规参数 10 项全 pass；故意越界（壁厚 0.5 / 成型 20³ / 悬垂 60°）触发 1 fail + 4 fail，
+  `status` 恒为 `review_required`——它给风险清单，不给制造认证。
+- **孔直径仍是声明优先**：特征名里带 Φ 才认，几何反算留给异型孔向导那一层。
+
 ### 修复（圆角/倒角/抽壳三个"标了 ✅ 其实调不通"的函数，2026-12-10）
 金样本 G09/G10 逼出来的：`sw_com.fillet` / `chamfer` / `shell` 之前一次都没在实机上成功过，
 错误被 `except: break` 吞成"一条边都没选中"。四处错一起修：
@@ -206,7 +223,7 @@
   名字来源改为「显式 `bodies`」→「同文档上一次 `surf_*` 建的曲面名」（`_LAST_SURFACE` 缓存）。
 - `_report` 的 `bodies` 不再是 `len(_sheet_bodies(doc))`——那个函数把 `SurfaceBodyFolder`（名字里含
   "Surface"）当成了一个曲面体，所以**每次都报 `bodies: 1`**。改为"按名字能不能选中"来判，并附 `featureCount`。
-- **加厚 / 缝合仍是断口**：`FeatureBossThicken` 参数个数 7 已用逐个数消融确认（1~6 报「非选择性的参数」，
+- **加厚 / 缝合仍是断口**（加厚已于 12-10 夜打通，见本节末条）：`FeatureBossThicken` 参数个数 7 已用逐个数消融确认（1~6 报「非选择性的参数」，
   8+ 报「无效的参数数目」），`InsertSewRefSurface` 是 5；两者都在"选中 1 个对象"后返回 `None`——
   因为选择集里只有"曲面体特征"，不是曲面体/面。已排除的路径：`SURFACEBODY` / `SOLIDBODY` /
   `BODYFEATURE` / `REFSURFACE`（count 全 0）、坐标选面 `SelectByID2("", "FACE", x,y,z,...)`、`GetFace` 系列（无句柄）。
@@ -242,6 +259,26 @@
 ### 实测
 - 装机副本直连：`open(read_only=False)` → `readOnly=False`、`is_read_only=False`；`dimension` rv=0；
   `param_set` 120→140 读回 140。
+
+### 修复（2026-12-10 第六次增补：`surf_thicken` 打通，三层根因）
+- **选择层**：`SelectByID2(name, "SURFACEBODY")` 才是选曲面体的正确类型（ret=True / count=1 / type=75）。
+  前一条把 `SURFACEBODY` 判成"count 全 0"是 Callout 传了 `None`/`VT_EMPTY` 造成的假阴性；
+  `empty_dispatch()` 修好后这条路一直可用，只是当时没人回头复测。
+- **单位层**：`FeatureBossThicken` 的 Thickness 收**米**，`surface` 包直接把毫米塞进去（3.0 = 3 米），
+  SW 不报错、只返 None。改 `thickness * sw_com.MM`。
+- **参数层**：`FillVolume` 必须 `False`，`True` 时同样静默返 None。3 个条件缺一不可。
+- **状态层**：`save` 另存会改文档标题，`surface` 按标题缓存的曲面名记忆随即失效（revolve → save → thicken
+  直接 `NO_SURFACE_BODY`）。`_surface_names` 现在查不到就走 `GetBodies2(1, True)` 现场枚举。
+- 签名本身（7 参）已从 `sldworks.tlb` 直接核对，`IFeatureManager.FeatureBossThicken` 参数名
+  `Thickness/Direction/FaceIndex/FillVolume/Merge/UseFeatScope/UseAutoSelect`，不必再"逐个数消融"。
+
+### 实测（2026-12-10 第六次增补）
+- 标定件：R10×45 圆柱曲面加厚 3 mm → 7,209.96 mm³（解析 π(10²−7²)·45 = 7,209.6，误差 0.005%），
+  确认 `side1` = 向内。
+- 交付件：漏斗接管曲面回转体 → 1 实体、0 曲面体、bbox 60×45×60、体积 20,551.35 mm³。
+- 附带踩坑：探针里调用过 `gencache.EnsureModule` 生成 SW 类型库包装后，晚绑定被早绑定顶替，
+  `OpenDoc6` 立刻报 `int() argument ... not 'VARIANT'`。清掉 `%TEMP%\gen_py\3.12\<GUID>.py` 与
+  `dicts.dat` 即恢复 —— **不要给 SW 主接口跑 makepy**。
 
 ## [0.1.4] - 2026-12-09
 

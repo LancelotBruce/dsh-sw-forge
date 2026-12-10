@@ -1,0 +1,22 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "cnc-3axis",
+  "source": {
+    "type": "generic",
+    "name": "通用三轴 CNC（400×300×200，ER20 刀柄）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["machining"],
+  "description": "行程 400×300×200；最小钻径 3 mm，内角半径下限 3 mm 对应 Φ6 立铣；可用刀具按 0.05 mm 容差匹配孔径。",
+  "limits": {
+    "workEnvelope": [400, 300, 200],
+    "minimumWallThickness": 1.5,
+    "minimumDrillDiameter": 3.0,
+    "minimumInternalCornerRadius": 3.0,
+    "availableToolDiameters": [3, 4, 5, 6, 8, 10],
+    "maximumHoleDepthDiameterRatio": 4,
+    "allowedMaterials": ["铝合金6061", "45钢", "304不锈钢"]
+  }
+}

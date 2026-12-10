@@ -1,0 +1,19 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "sla-generic",
+  "source": {
+    "type": "generic",
+    "name": "通用桌面光固化（140×140×180）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["3d_printing"],
+  "description": "8.9 寸单色屏量级。壁厚下限按 0.4，悬垂阈值取 30°（树脂支撑代价高）。",
+  "limits": {
+    "buildVolume": [140, 140, 180],
+    "minimumWallThickness": 0.4,
+    "maximumUnsupportedOverhangDeg": 30,
+    "allowedMaterials": ["标准树脂", "韧性树脂", "水洗树脂"]
+  }
+}

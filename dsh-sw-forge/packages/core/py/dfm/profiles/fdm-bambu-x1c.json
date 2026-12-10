@@ -1,0 +1,19 @@
+{
+  "schema": "cadstudio.dfm-profile",
+  "version": "1.0",
+  "id": "fdm-bambu-x1c",
+  "source": {
+    "type": "vendor",
+    "name": "拓竹 X1 Carbon（0.4 喷嘴，通用 FDM 材料）",
+    "revision": "2026-12",
+    "reference": "built-in"
+  },
+  "processes": ["3d_printing"],
+  "description": "成型 256×256×256，喷嘴 0.4。壁厚下限按 2 倍线宽取 0.8；悬垂超过 45° 需支撑。",
+  "limits": {
+    "buildVolume": [256, 256, 256],
+    "minimumWallThickness": 0.8,
+    "maximumUnsupportedOverhangDeg": 45,
+    "allowedMaterials": ["PLA", "PETG", "ABS", "ASA", "TPU"]
+  }
+}
